@@ -1,0 +1,223 @@
+import { NextRequest, NextResponse } from "next/server";
+import { isAddress } from "@solana/addresses";
+import {
+  summary,
+  fresh,
+  independentMarkets,
+  independentRoutes,
+  pagination,
+  venues,
+  opportunities,
+  catalogPage,
+  asset,
+  route,
+  history,
+  aggregate,
+} from "@/db/reads";
+import { coverageSchema } from "@/db/readiness";
+import { cacheTTL, meter } from "@/db/egress";
+import { sql } from "@/db/client";
+import { balances } from "@/lib/portfolio";
+import type { Token, Leg } from "@/lib/model";
+export const dynamic = "force-dynamic";
+const cache = new Map<string, { until: number; value: Promise<unknown> }>();
+const hits = new Map<string, { until: number; hits: number }>();
+let readiness:
+  { until: number; value: ReturnType<typeof coverageSchema> } | undefined;
+function coverage() {
+  if (!readiness || readiness.until < Date.now()) {
+    const value = coverageSchema(sql()).catch((error) => {
+      if (readiness?.value === value) readiness = undefined;
+      throw error;
+    });
+    readiness = { value, until: Date.now() + 15000 };
+  }
+  return readiness.value;
+}
+function pendingRead(path: string[], params: URLSearchParams) {
+  const [kind, id, part] = path;
+  const headers = {
+    "X-RWAbit-Coverage": "pending",
+    "Cache-Control": "no-store",
+  };
+  const state = { coverage: "pending" };
+  if (!id) {
+    if (kind === "health")
+      return NextResponse.json(
+        { status: "awaiting_coverage", ...state },
+        { headers },
+      );
+    if (kind === "overview")
+      return NextResponse.json(
+        {
+          ...state,
+          stocks: null,
+          venues: null,
+          opportunities: null,
+          highest: null,
+          asOf: null,
+          scanned: null,
+          partial: null,
+        },
+        { headers },
+      );
+    if (kind === "quotes" || kind === "venues")
+      return NextResponse.json([], { headers });
+    if (kind === "assets" || kind === "opportunities") {
+      const { page, pageSize } = pagination(params);
+      return NextResponse.json(
+        { ...state, items: [], total: 0, page, pageSize },
+        { headers },
+      );
+    }
+    if (kind === "watchlist" || kind === "portfolio")
+      return NextResponse.json({ ...state, items: [] }, { headers });
+  }
+  if (
+    (kind === "assets" || kind === "opportunities") &&
+    id &&
+    (!part || part === "history")
+  )
+    return NextResponse.json(
+      { ...state, error: "Verified coverage is pending" },
+      { status: 503, headers: { ...headers, "Retry-After": "15" } },
+    );
+  return NextResponse.json(
+    { error: "Unavailable or expired" },
+    { status: 404, headers },
+  );
+}
+function limited(k: string, limit: number) {
+  const now = Date.now();
+  let e = hits.get(k);
+  if (!e || e.until <= now) {
+    if (hits.size >= 3000) hits.delete(hits.keys().next().value!);
+    e = { until: now + 60000, hits: 0 };
+    hits.set(k, e);
+  }
+  return ++e.hits > limit;
+}
+async function lookup(path: string[], p: URLSearchParams) {
+  const [kind, id, part] = path;
+  if (kind === "overview" && !id) return summary();
+  if (kind === "health" && !id) {
+    await sql()`select 1`;
+    return { status: "available" };
+  }
+  if (kind === "quotes" && !id)
+    return sql()`select distinct data->>'quoteId' as id,data->>'quote' as symbol from ${independentMarkets()} im order by 2,1`;
+  if (kind === "venues" && !id) return venues();
+  if (kind === "opportunities")
+    return !id
+      ? opportunities(p)
+      : !part
+        ? route(id)
+        : part === "history"
+          ? history(id, p.get("range") || "1h")
+          : null;
+  if (kind === "assets")
+    return !id
+      ? catalogPage(p)
+      : !part
+        ? asset(id)
+        : part === "history"
+          ? aggregate(id)
+          : null;
+  if (kind === "watchlist" && !id) {
+    const db = sql();
+    const ids = (p.get("ids") || "").split(",").filter(Boolean).slice(0, 300);
+    const items =
+      p.get("kind") === "stocks"
+        ? await db`select id,name||' · '||symbol as label,'Tracked stock' as status from rwabit.eligible_asset where tokens!='[]' and id=any(${db.array(ids)}::text[])`
+        : await db`select id,(data->>'symbol')||' · '||(data->'low'->>'name')||' → '||(data->'high'->>'name') as label,case when closed is not null then 'Closed' when ${fresh()} then 'Observed' else 'Stale' end as status from ${independentRoutes()} routes where id=any(${db.array(ids)}::text[])`;
+    return { items };
+  }
+  if (kind === "portfolio" && !id) {
+    const owner = p.get("address")!;
+    const amounts = await balances(owner);
+    if (!amounts.size) return { items: [] };
+    const mints = [...amounts.keys()];
+    const db = sql();
+    const known = await db`with mapped as (
+ select a.id as asset,t as token,count(*) over(partition by t->>'mint') as matches from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens) t where t->>'mint'=any(${db.array(mints)}::text[])
+ ) select m.asset,m.token,top.data as high from mapped m left join lateral (
+ select data from ${independentMarkets()} im where mint=m.token->>'mint' and asset=m.asset and (data->>'flag')::boolean=false and
+ (data->>'at')::timestamptz between now()-interval '15 minutes' and now()+interval '30 seconds' and
+ observed>=now()-greatest(300,2*(data->>'interval')::int)*interval '1 second'
+ order by (data->>'price')::numeric desc,id limit 1
+ ) top on true where m.matches=1 order by m.asset,m.token->>'mint' limit 1001`;
+    return {
+      partial: known.length > 1000,
+      items: known.slice(0, 1000).map((r) => {
+        const t = r.token as Token;
+        const high = r.high as Leg | null;
+        const quantity = amounts.get(t.mint)!;
+        return {
+          asset: r.asset,
+          token: t,
+          quantity: quantity.toString(),
+          high,
+          value: high ? quantity.times(high.price).toString() : null,
+        };
+      }),
+    };
+  }
+  return null;
+}
+export async function GET(
+  req: NextRequest,
+  { params }: { params: Promise<{ path: string[] }> },
+) {
+  const { path } = await params;
+  const p = req.nextUrl.searchParams,
+    privateRead = path[0] === "portfolio",
+    ip =
+      req.headers.get("x-real-ip") ||
+      req.headers.get("x-forwarded-for")?.split(",")[0] ||
+      "local";
+  if (path.length > 3 || req.url.length > 12000)
+    return NextResponse.json({ error: "Request too long" }, { status: 400 });
+  if (privateRead && !isAddress(p.get("address") || ""))
+    return NextResponse.json({ error: "Invalid address" }, { status: 400 });
+  if (limited((privateRead ? "wallet:" : "read:") + ip, privateRead ? 12 : 180))
+    return NextResponse.json(
+      { error: "Please retry shortly" },
+      { status: 429 },
+    );
+  const key = req.nextUrl.pathname + "?" + p.toString();
+  let entry = cache.get(key);
+  try {
+    if ((await coverage()) === "pending") return pendingRead(path, p);
+    if (!entry || entry.until < Date.now()) {
+      if (cache.size >= 400) cache.delete(cache.keys().next().value!);
+      entry = {
+        until: Date.now() + (privateRead ? 20000 : cacheTTL()),
+        value: lookup(path, p).then(async (r) => {
+          await meter(r);
+          return r;
+        }),
+      };
+      cache.set(key, entry);
+    }
+    const result = await entry.value;
+    return NextResponse.json(result ?? { error: "Unavailable or expired" }, {
+      status: result == null ? 404 : 200,
+      headers: {
+        "X-RWAbit-Coverage": "ready",
+        "Cache-Control": privateRead
+          ? "private, no-store"
+          : "public, max-age=10, s-maxage=15",
+      },
+    });
+  } catch {
+    cache.delete(key);
+    return NextResponse.json(
+      {
+        error: privateRead
+          ? "Wallet data temporarily unavailable"
+          : "Stored market data temporarily unavailable",
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+}

@@ -61,3 +61,7 @@ Commands: `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:e2e`, `
 
 ## Local tooling v3
 See docs/LOCAL-TOOLING.md. Use the optional Supabase PostgreSQL skill and read-only scoped MCP for inspection; write schema through Drizzle migrations only. Keep all agent configuration and skills local. The runtime does not depend on MCP or supabase-js. Verify actual configuration without exposing values, and report missing optional tooling without blocking implementation.
+
+## Verified coverage and worker schedule
+
+Migration 0001 adds private tier transitions, billing-period accounting and security-invoker views that hide legacy or unverified records. The ingestion transaction persists the market observations and most recent successful ranking inputs. The worker rebalances during operation and stores effective intervals and due times. Operator status and activity are local CLI commands. See [coverage and calculations](ASSET-COVERAGE.md) for eligibility and quotas.

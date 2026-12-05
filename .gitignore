@@ -1,76 +1,48 @@
-# Environment variables and secrets
+
+# Environment and secrets
 .env
 .env.*
 !.env.example
 !.env.*.example
+
 *.pem
 *.key
+*.p12
+*.pfx
 *-keypair.json
 id.json
-.npmrc
 
-# Local AI development tools
-.agents/
-.codex/
-skills-lock.json
-
-# Node.js
+# Dependencies
 node_modules/
-.npm/
-.pnpm-store/
 
-# Next.js
+# Next.js and build output
 .next/
 out/
-next-env.d.ts
-
-# Build outputs
 dist/
-build/
-.turbo/
-.cache/
+.vercel/
+next-env.d.ts
 *.tsbuildinfo
-
-# Rust / Solana / Anchor
-target/
-.anchor/
-test-ledger/
-.ledger/
 
 # Testing
 coverage/
-.nyc_output/
-playwright-report/
 test-results/
+playwright-report/
+playwright/.cache/
+.playwright-mcp/
 
-# Deployment
-.vercel/
-.netlify/
-
-# Databases
-*.sqlite
-*.sqlite3
-*.db
-
-# Logs
-logs/
+# Local data and exports
+.local/
 *.log
-npm-debug.log*
-yarn-debug.log*
-pnpm-debug.log*
+*.tmp
+RWAbit-Codex-Starter*.zip
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
+# Local agent configuration
+.codex/
+skills-lock.json
+.agents/
 
 # Operating system
 .DS_Store
 Thumbs.db
-Desktop.ini
 
-# Temporary files
-tmp/
-temp/
-*.tmp
+certs/

@@ -1,0 +1,471 @@
+import { test, expect, type Page } from "@playwright/test";
+import type { Leg, Pair } from "../../src/lib/model";
+const mint = "So11111111111111111111111111111111111111112";
+async function fixture(page: Page) {
+  const at = new Date().toISOString();
+  const low: Leg = {
+    id: "leg1",
+    mint,
+    coin: "sample-token",
+    asset: "example",
+    issuer: "test-issuer",
+    symbol: "EXM",
+    venue: "alpha",
+    name: "Alpha",
+    kind: "CEX",
+    quote: "USD",
+    price: "100",
+    volume: "1999",
+    up: "200",
+    down: "150",
+    at,
+    observed: at,
+    fetched: at,
+    interval: 120,
+    flag: false,
+    url: null,
+    logo: null,
+  };
+  const high = {
+    ...low,
+    id: "leg2",
+    venue: "delta",
+    name: "Delta",
+    kind: "DEX" as const,
+    price: "101",
+  };
+  const p: Pair = {
+    id: "fixture",
+    asset: "example",
+    name: "Example stock",
+    symbol: "EXM",
+    image: null,
+    mode: "exchange",
+    low,
+    high,
+    spread: "1",
+    difference: "1",
+    volume: "16000",
+    depth: "150",
+    since: at,
+    seen: at,
+    closed: null,
+    partial: false,
+  };
+  const asset = {
+    id: "example",
+    name: "Example stock",
+    symbol: "EXM",
+    image: null,
+    price: "100",
+    volume: null,
+    cap: null,
+    change: null,
+    source: at,
+    tokens: [
+      {
+        id: "sample-token",
+        mint,
+        symbol: "EXM",
+        issuer: "test-issuer",
+        issuerName: "Test issuer",
+      },
+    ],
+    venues: 2,
+    spread: "1",
+    scanned: at,
+    partial: false,
+    markets: [low, high],
+  };
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url()),
+      path = url.pathname.replace("/api/", ""),
+      params = url.searchParams;
+    let data: unknown;
+    if (path === "overview")
+      data = {
+        stocks: 1,
+        venues: 3,
+        opportunities: 1,
+        highest: "1",
+        asOf: at,
+        scanned: 1,
+        partial: 0,
+      };
+    else if (path === "quotes") data = [{ id: "usd-coin", symbol: "USDC" }];
+    else if (path === "venues")
+      data = [
+        { id: "alpha", name: "Alpha", kind: "CEX" },
+        { id: "beta", name: "Beta", kind: "CEX" },
+        { id: "delta", name: "Delta", kind: "DEX" },
+      ];
+    else if (path === "opportunities") {
+      const items =
+        params.get("mode") === "exchange" &&
+        !params.get("exclude")?.includes("alpha") &&
+        !params.get("groups")?.includes("CEX") &&
+        (!params.get("q") ||
+          "example stock".includes(params.get("q")!.toLowerCase()))
+          ? [p]
+          : [];
+      data = { items, total: items.length, page: 1, pageSize: 25 };
+    } else if (path === "opportunities/fixture") data = p;
+    else if (path === "opportunities/fixture/history")
+      data = {
+        points: [
+          { time: Date.now() - 120000, low: 100, high: 101, spread: 1 },
+          { time: Date.now() - 60000, low: null, high: null, spread: null },
+        ],
+        resolution: 15,
+      };
+    else if (path === "assets")
+      data = { items: [asset], total: 1, page: 1, pageSize: 25 };
+    else if (path === "assets/example") data = asset;
+    else if (path === "assets/example/history") data = { prices: [] };
+    else if (path === "watchlist")
+      data = {
+        items: [
+          {
+            id: p.id,
+            label: "Example stock · Alpha → Delta",
+            status: "Observed",
+          },
+        ],
+      };
+    else if (path === "portfolio")
+      data = {
+        items: [
+          {
+            asset: "example",
+            token: asset.tokens[0],
+            quantity: "2",
+            value: "202",
+            high,
+          },
+        ],
+      };
+    else
+      return route.fulfill({
+        status: 404,
+        json: { error: "Unavailable or expired" },
+      });
+    return route.fulfill({ json: data });
+  });
+}
+test.beforeEach(async ({ page }) => fixture(page));
+for (const width of [1440, 1024, 390])
+  test("Responsive scanner and themes at " + width, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await expect(
+      page.getByRole("columnheader", { name: "Pair / Route" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Details for EXM" }),
+    ).toBeAttached();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.getByRole("button", { name: "Cross-Issuer" }).click();
+    await expect(page.getByText("No matching discrepancies")).toBeVisible();
+    await page.getByRole("button", { name: "TradFi vs DeFi" }).click();
+    await expect(
+      page.getByText("Stock reference feed is disabled"),
+    ).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+test("hierarchical filters, reset, columns and search", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByLabel("Alpha", { exact: true }).uncheck();
+  await expect(page.getByLabel("CEX", { exact: true })).toHaveJSProperty(
+    "indeterminate",
+    true,
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("No matching discrepancies")).toBeVisible();
+  await page.getByRole("button", { name: /Filters/ }).click();
+  await page.getByRole("button", { name: "Reset filters" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await page.getByLabel("2% depth").uncheck();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("columnheader", { name: "2% depth" }),
+  ).toHaveCount(0);
+  await page.getByLabel("Search scanner").fill("unmatched");
+  await expect(page.getByText("No matching discrepancies")).toBeVisible();
+});
+test("watch route, revisit detail, estimate explicit net and preserve expired links", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Add to watchlist" }).click();
+  await page.getByRole("link", { name: "Watchlist", exact: true }).click();
+  await page.getByRole("button", { name: "Routes · 1" }).click();
+  await page.getByRole("link", { name: /Alpha → Delta/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "EXM price comparison" }),
+  ).toBeVisible();
+  await page.getByLabel("Capital ($)", { exact: true }).fill("1000");
+  await page.getByLabel("Total proportional costs (%)").fill("0.1");
+  await page.getByLabel("Fixed costs ($)").fill("1");
+  await expect(page.getByText("$8.00 · 0.8%")).toBeVisible();
+  await page.getByRole("button", { name: "7D" }).click();
+  await expect(
+    page.getByRole("img", { name: "Observed spread history" }),
+  ).toBeVisible();
+  await page.goto("/opportunities/expired");
+  await expect(page.getByText("Route unavailable or expired")).toBeVisible();
+});
+test("catalog and public-address portfolio", async ({ page }) => {
+  await page.goto("/assets");
+  await page.getByRole("link", { name: "EXM Example stock" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Solana instruments" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Portfolio", exact: true }).click();
+  await expect(
+    page.getByText("View your tokenized-stock holdings"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Connect wallet" }).last().click();
+  await page.getByLabel("Public address").fill(mint);
+  await page.getByRole("button", { name: "View balances" }).click();
+  await expect(
+    page.getByRole("columnheader", { name: "Highest price on" }),
+  ).toBeVisible();
+  await expect(page.getByText("$202.00").first()).toBeVisible();
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(
+    page.getByText("View your tokenized-stock holdings"),
+  ).toBeVisible();
+});
+
+test("wallet-standard connect and account changes require only public account access", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const first = "11111111111111111111111111111111",
+      second = "So11111111111111111111111111111111111111112";
+    const account = (address: string) => ({
+      address,
+      chains: ["solana:mainnet"],
+    });
+    let changed:
+      ((r: { accounts: ReturnType<typeof account>[] }) => void) | undefined;
+    const wallet = {
+      name: "Test wallet",
+      version: "1.0.0",
+      chains: ["solana:mainnet"],
+      accounts: [account(first)],
+      features: {
+        "standard:connect": {
+          version: "1.0.0",
+          connect: async () => ({ accounts: [account(first)] }),
+        },
+        "standard:events": {
+          version: "1.0.0",
+          on: (_name: string, cb: typeof changed) => {
+            changed = cb;
+            return () => {
+              changed = undefined;
+            };
+          },
+        },
+      },
+    };
+    window.addEventListener("wallet-standard:app-ready", (event: Event) => {
+      (event as CustomEvent).detail.register(wallet);
+    });
+    window.addEventListener("test-account-change", () =>
+      changed?.({ accounts: [account(second)] }),
+    );
+  });
+  await page.goto("/portfolio");
+  await page.getByRole("button", { name: "Connect wallet" }).last().click();
+  await page.getByRole("button", { name: "Test wallet" }).click();
+  await expect(
+    page.getByText("11111111111111111111111111111111", { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("test-account-change")),
+  );
+  await expect(page.getByText(mint, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(
+    page.getByText("View your tokenized-stock holdings"),
+  ).toBeVisible();
+});
+
+test("warns on a known low-volume leg and exposes quote and warning filters", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto("/");
+  const warning = page.getByLabel("Low trading volume.", { exact: false });
+  await expect(warning.first()).toBeVisible();
+  await warning.first().focus();
+  await expect(page.getByRole("tooltip").first()).toBeVisible();
+  await page
+    .getByRole("button", { name: "Filters", exact: false })
+    .first()
+    .click();
+  await page.getByLabel("Quote asset").selectOption("usd-coin");
+  const read = page.waitForRequest(
+    (r) =>
+      r.url().includes("hideLow=true") && r.url().includes("quote=usd-coin"),
+  );
+  await page.getByLabel("Hide low-volume routes").check();
+  await read;
+  await page.goto("/opportunities/fixture");
+  await expect(
+    page.getByText("Low trading volume.", { exact: false }).first(),
+  ).toBeVisible();
+});
+
+test("pending coverage is explicit on the scanner and catalog and preserves saved links", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "rwabit.v1.stocks",
+      JSON.stringify(["previously-saved"]),
+    ),
+  );
+  await page.route("**/api/**", async (request) => {
+    const kind = new URL(request.request().url()).pathname.split("/")[2];
+    const data =
+      kind === "quotes" || kind === "venues"
+        ? []
+        : kind === "overview"
+          ? {
+              coverage: "pending",
+              stocks: null,
+              venues: null,
+              highest: null,
+              opportunities: null,
+              asOf: null,
+              scanned: null,
+              partial: null,
+            }
+          : { coverage: "pending", items: [], total: 0, page: 1, pageSize: 25 };
+    await request.fulfill({
+      json: data,
+      headers: { "X-RWAbit-Coverage": "pending" },
+    });
+  });
+  await page.goto("/");
+  await expect(
+    page
+      .getByText("Awaiting verified market coverage", { exact: true })
+      .first(),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "View stale observations" }),
+  ).toHaveCount(0);
+  await page.getByRole("link", { name: "Assets", exact: true }).click();
+  await expect(
+    page
+      .locator("strong")
+      .filter({ hasText: "Awaiting verified market coverage" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Watchlist", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "previously-saved" }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".listing")
+      .getByText("Awaiting verified market coverage", { exact: true }),
+  ).toBeVisible();
+});
+test("persisted priority colors and labels follow all asset routes in both themes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route("**/api/opportunities?**", async (route) => {
+    const legs = {
+      id: "leg",
+      coin: "fixture",
+      mint,
+      asset: "fixture",
+      issuer: "fixture",
+      symbol: "TEST",
+      kind: "CEX",
+      quote: "USDC",
+      price: "100",
+      volume: "5000",
+      up: "10000",
+      down: "10000",
+      at: new Date().toISOString(),
+      observed: new Date().toISOString(),
+      interval: 120,
+      flag: false,
+    };
+    const items = [
+      ["Second example", "WARM", "3.5"],
+      ["First example", "HOT", "1.8"],
+      ["Third example", "COLD", "1.1"],
+      ["First example", "HOT", "0.3"],
+    ].map(([name, tier, spread], i) => ({
+      id: "fixture-" + i,
+      asset: name,
+      symbol: ["WME", "HTE", "CDE", "HTE"][i],
+      name: name + " · Test fixture",
+      tier,
+      spread,
+      mode: "exchange",
+      low: { ...legs, name: "Example A", venue: "alpha" },
+      high: {
+        ...legs,
+        name: "Example " + (i + 2),
+        venue: "other-" + i,
+        price: String(100 + Number(spread)),
+      },
+      volume: "5000",
+      depth: "10000",
+      since: legs.at,
+      seen: legs.at,
+    }));
+    await route.fulfill({ json: { items, total: 4, page: 1, pageSize: 25 } });
+  });
+  await page.goto("/");
+  const rows = page.locator(".scannerTable tbody tr"),
+    hot = rows.filter({ has: page.getByRole("img", { name: "HOT priority" }) });
+  await expect(hot).toHaveCount(2);
+  await expect(rows.locator("text=WARM priority")).toHaveCount(1);
+  for (const theme of ["light", "dark"]) {
+    if (theme === "dark")
+      await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await page.mouse.move(1, 1);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const styles = await rows.evaluateAll((rs) =>
+      rs.map((r) => ({
+        tier: r.getAttribute("data-tier"),
+        bg: getComputedStyle(r).backgroundColor,
+        outline: getComputedStyle(r).outlineStyle,
+        height: r.getBoundingClientRect().height,
+      })),
+    );
+    expect(styles.map((s) => s.tier)).toEqual(["WARM", "HOT", null, "HOT"]);
+    expect(new Set(styles.map((s) => s.bg)).size).toBe(3);
+    expect(new Set(styles.map((s) => s.height)).size).toBe(1);
+    expect(styles[0].outline).toBe("solid");
+    expect(styles[1].outline).toBe("solid");
+    await page
+      .locator(".scannerTable")
+      .screenshot({ path: "docs/images/scanner-tiers-" + theme + ".png" });
+    await rows.nth(1).hover();
+    expect(
+      await rows.nth(1).evaluate((r) => getComputedStyle(r).backgroundColor),
+    ).not.toBe(styles[1].bg);
+  }
+});

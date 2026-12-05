@@ -17,7 +17,7 @@ Use `$rwabit-build` for implementation, `$rwabit-market-data` for data/financial
 
 ## Non-negotiable
 - Real data in production, no fake opportunities, no fabricated addresses or trade URLs. Test fixtures are allowed only in tests or explicit, clearly marked demo mode.
-- Solana tokenized stocks only, spot markets only. Separate same-token, cross-issuer and stock-vs-token views. Do not imply a spread is executable arbitrage.
+- Verified publicly listed stocks with eligible Solana representations only. Exclude private and Pre-IPO instruments everywhere. Require identical canonical quotes, distinct venue families for exchange comparisons, and spot markets only. Separate same-token, cross-issuer and stock-vs-token views. Do not imply a spread is executable arbitrage.
 - No trading, orders, swaps, signing transactions, account creation, notifications, leverage or smart contracts.
 - Wallet optional; Portfolio reads public balances only. Never ask for a private key, seed phrase or signature.
 - Secrets server/worker only; no printing, committing, transmitting to untrusted tools, or exposing API keys to frontend. Never inspect or output full .env. Never overwrite existing local secrets or config.
@@ -31,3 +31,21 @@ Use `$rwabit-build` for implementation, `$rwabit-market-data` for data/financial
 - Canonical flag `INGEST_ENABLED=false`. Keep 48h raw, 30d hourly rollups and closed routes, 7d scan logs; aggregate before cleanup, maintain quota ledger, test size/egress guards. Enforce 250/350/400 MB thresholds, no unbounded history. Prefer safe reads and cached data under pressure; stop upstream if writes cannot safely persist. All maintenance and migration tests isolated.
 
 - Supabase MCP is optional and must be scoped to the dedicated project, read-only, with `docs,database,debugging` only. Use it for inspection/advisors, never migrations or account management. Use the optional installed `supabase-postgres-best-practices` skill for database changes. Drizzle is authoritative. Do not send credentials to MCP or query raw secret-bearing logs; use bounded redacted queries. Do not change or install global agent tooling. Do not commit or push without explicit user approval.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

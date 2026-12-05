@@ -37,3 +37,7 @@ Two side-by-side cards (stack on mobile): venue, logo, spot pair, issuer/mint, p
 
 ## History availability (v2)
 Detailed observations retained for 48h, hourly market history up to 30d, subject to source rights and database pressure. 1H/24H use raw data where available; 7D/optional 30D use hourly resolution, clearly labelled; preserve gaps. Closed route details expire after 30d; old saved/deep links display an explicit expired/unavailable state without silently redirecting to another route. No fabricated backfill.
+
+## Listed stocks and comparable quotes
+
+Include only verified publicly listed equity representations. Exclude private and Pre-IPO instruments from every public surface, wallet recognition and ticker polling. Quarantine unknown listings and structures. Require the same canonical quote on both legs in both modes, distinct venue families for Exchange Arbitrage, and documented comparable units across issuers. Keep displayed trading pairs, dynamic quote selection, the per-market volume filter and a separate option to hide low-volume warnings. A known 24h leg volume strictly below $2,000 triggers the warning throughout the scanner and route details. Unknown volume is a separate state.

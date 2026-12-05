@@ -1,0 +1,66 @@
+import { connect, identity } from "../src/db/client";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { coverageSchema } from "../src/db/readiness";
+import { maintenance } from "../src/db/maintenance";
+import { workerStatus } from "../src/worker/status";
+async function main() {
+  const action = process.argv[2];
+  const url =
+    (action === "migrate" && process.env.DATABASE_MIGRATION_URL) ||
+    process.env.DATABASE_URL;
+  const db = connect(url);
+  try {
+    const report = await identity(url, db);
+    console.log("Identity verified", report);
+    if (
+      report.unrelatedObjects &&
+      (action === "migrate" ||
+        (action === "maintenance" && process.argv.includes("--apply")))
+    )
+      throw Error("Unrelated database objects");
+    if (action === "check") {
+      const [schema] =
+        await db`select to_regnamespace('rwabit') is not null as present`;
+      console.log(
+        "Verified coverage schema",
+        schema.present
+          ? await coverageSchema(db)
+          : "awaiting initial migration",
+      );
+    }
+    if (action === "migrate") {
+      await migrate(drizzle(db), {
+        migrationsFolder: "drizzle",
+        migrationsSchema: "rwabit_migrations",
+      });
+      console.log("Versioned migrations applied");
+    }
+    if (action === "maintenance")
+      console.log(await maintenance(db, process.argv.includes("--apply")));
+    if (action === "status" || action === "activity") {
+      if ((await coverageSchema(db)) !== "ready") {
+        console.log("Coverage migration pending.");
+        return;
+      }
+      const output =
+        action === "activity"
+          ? await db`select asset,at,data from rwabit.tier_activity order by id desc limit 25`
+          : await db.begin("read only", (tx) =>
+              workerStatus(tx as unknown as typeof db),
+            );
+      console.log(JSON.stringify(output, null, 2));
+    }
+  } finally {
+    await db.end();
+  }
+}
+main().catch((e) => {
+  console.error(
+    "Database operation stopped.",
+    /^[A-Z0-9_]{2,32}$/.test(e.code)
+      ? e.code
+      : "Verification or operation failed",
+  );
+  process.exitCode = 1;
+});
