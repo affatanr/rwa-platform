@@ -5,7 +5,12 @@ const excluded =
 export const preIPO = (id: string, name: string) =>
   /pre[-\s]?ipo|prestocks/i.test(id + " " + name);
 export const listedThrough = Date.parse(directory.asOf) + 14 * 86400000;
-const listings: Record<string, string[]> = directory.equities;
+type Directory = { asOf: string; equities: Record<string, string[]> };
+let active: Directory = directory;
+export const activeDirectory = () => active;
+export function activateDirectory(next: Directory) {
+  active = next;
+}
 function company(name: string) {
   return name
     .toLowerCase()
@@ -24,9 +29,12 @@ export function listing(
   name: string,
   symbol: string,
   now = Date.now(),
+  source: Directory = active,
 ) {
+  const listings = source.equities,
+    expires = Date.parse(source.asOf) + 14 * 86400000;
   if (
-    now >= listedThrough ||
+    now >= expires ||
     excluded.test(id + " " + name) ||
     !Object.hasOwn(listings, symbol.toUpperCase())
   )
@@ -48,8 +56,8 @@ export function listing(
   return {
     security,
     exchange,
-    asOf: directory.asOf,
-    expires: new Date(listedThrough).toISOString(),
+    asOf: source.asOf,
+    expires: new Date(expires).toISOString(),
   };
 }
 // These issuer product families issue listed-stock representations. A new family

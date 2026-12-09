@@ -16,6 +16,39 @@ const int = (key: string, defaultValue: number, max: number) => {
     throw Error("Invalid budget setting");
   return n;
 };
+export function workingRate(
+  confirmed: number,
+  cap = Number(process.env.RWABIT_RPM_CAP || Number.MAX_SAFE_INTEGER),
+  recovery = 1,
+) {
+  if (
+    !Number.isInteger(cap) ||
+    cap <= 0 ||
+    !Number.isFinite(confirmed) ||
+    confirmed < 1
+  )
+    throw Error("Invalid budget setting");
+  return Math.max(
+    1,
+    Math.min(
+      cap,
+      Math.floor(confirmed * 0.9 * Math.max(0.25, Math.min(1, recovery))),
+    ),
+  );
+}
+export function endpointName(path: string) {
+  if (path === "/key") return "key";
+  if (path.includes("/pools/multi/")) return "poolBatch";
+  if (path.includes("/pools?")) return "poolDiscovery";
+  if (path.includes("/market_chart")) return "chart";
+  if (path.includes("/tickers?"))
+    return path.startsWith("/coins/")
+      ? "coinTickers"
+      : path.startsWith("/exchanges/")
+        ? "exchangeBatch"
+        : "rwaTickers";
+  return "metadata";
+}
 export class Provider {
   attempts = 0;
   blocked = false;
@@ -59,17 +92,21 @@ export class Provider {
       const [prior] =
         await tx`select period from rwabit.quota where period<> ${month} and period_end>now() limit 1`;
       if (prior) throw Error("Overlapping billing period");
-      const baseline = process.env.COINGECKO_PERIOD_OPENING_USED;
-      if (
-        !baseline ||
-        !/^\d+$/.test(baseline) ||
-        !Number.isSafeInteger(+baseline) ||
-        +baseline > 500000
-      )
-        throw Error("Confirm account usage baseline");
-      await tx`insert into rwabit.quota(period,period_end,used,ceiling) select ${month},${new Date(period.end).toISOString()}::timestamptz,greatest(${+baseline}::int,coalesce(max(used),0)),500000 from rwabit.quota where period_end is null and checked>=${month}::timestamptz and checked<${new Date(period.end).toISOString()}::timestamptz on conflict do nothing`;
-      const [q] =
+      let [q] =
         await tx`select * from rwabit.quota where period=${month} for update`;
+      if (!q) {
+        const baseline = process.env.COINGECKO_PERIOD_OPENING_USED;
+        if (
+          !baseline ||
+          !/^\d+$/.test(baseline) ||
+          !Number.isSafeInteger(+baseline) ||
+          +baseline > 500000
+        )
+          throw Error("Confirm account usage baseline");
+        await tx`insert into rwabit.quota(period,period_end,used,ceiling) select ${month},${new Date(period.end).toISOString()}::timestamptz,greatest(${+baseline}::int,coalesce(max(used),0)),500000 from rwabit.quota where period_end is null and checked>=${month}::timestamptz and checked<${new Date(period.end).toISOString()}::timestamptz on conflict do nothing`;
+        [q] =
+          await tx`select * from rwabit.quota where period=${month} for update`;
+      }
       const [circuit] =
         await tx`select data from rwabit.control where id='backoff'`;
       if (circuit && Number(circuit.data) > Date.now())
@@ -103,12 +140,32 @@ export class Provider {
       );
       if (
         recent.length >=
-        Math.min(
-          int("COINGECKO_MAX_ATTEMPTS_PER_MINUTE", 60, 60),
-          q.checked ? q.rate : 1,
-        )
+        (q.checked
+          ? workingRate(
+              Number(q.rate),
+              undefined,
+              circuit
+                ? Math.max(0.25, (Date.now() - Number(circuit.data)) / 300000)
+                : 1,
+            )
+          : 1)
       )
         throw Error("Rate window full");
+      const endpoint = endpointName(path);
+      if (
+        ["poolBatch", "poolDiscovery", "coinTickers", "chart"].includes(
+          endpoint,
+        )
+      ) {
+        const [plan] =
+          await tx`select data from rwabit.control where id='tier-plan'`;
+        if (
+          plan?.data?.start === month &&
+          periodCap(q.ceiling) - q.used <=
+            Number(plan.data.regularForecast || 0)
+        )
+          throw Error("Service headroom exhausted");
+      }
       if (this.smoke) {
         const limit = int("COINGECKO_SMOKE_MAX_ATTEMPTS", 40, 40);
         // Four account requests predate this database ledger, including the implementation quota probe.
@@ -121,18 +178,31 @@ export class Provider {
       recent.push(Date.now());
       await tx`insert into rwabit.control(id,data) values('request-window',${JSON.stringify(recent)}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
       const regular =
-        /\/tickers\?/.test(path) && /[?&]page=1(?:&|$)/.test(path);
+        (endpoint === "rwaTickers" || endpoint === "exchangeBatch") &&
+        /[?&]page=1(?:&|$)/.test(path);
+      await tx`insert into rwabit.control(id,data) values(${"endpoints:" + month},jsonb_build_object(${endpoint}::text,1)) on conflict(id) do update set data=jsonb_set(control.data,array[${endpoint}]::text[],to_jsonb(coalesce((control.data->>${endpoint})::int,0)+1)),at=now()`;
       const [reservation] =
         await tx`update rwabit.quota set service=service+${regular ? 0 : 1},used=used+1,attempts=attempts+1 where period=${month} returning attempts`;
-      return Number(reservation.attempts);
+      return { attempt: Number(reservation.attempts), regular };
     });
     this.attempts++;
+    const sent = new Date().toISOString();
     const res = await fetch("https://pro-api.coingecko.com/api/v3" + path, {
       headers: { "x-cg-pro-api-key": process.env.COINGECKO_PRO_API_KEY },
       signal: AbortSignal.timeout(15000),
       redirect: "error",
     });
     if (!res.ok) {
+      // Documented HTTP errors consume RPM but not a call credit. Keep the
+      // reservation if another reconciliation has intervened or no response arrived.
+      const bucket = reservedAt.regular ? "regular" : "service";
+      await this.db.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(7340022)`;
+        const released =
+          await tx`update rwabit.quota set used=greatest(0,used-1) where period=${month} and (checked is null or checked<${sent}::timestamptz) returning period`;
+        if (released.length)
+          await tx`insert into rwabit.control(id,data) values(${"unbilled:" + month},jsonb_build_object(${bucket}::text,1)) on conflict(id) do update set data=jsonb_set(control.data,array[${bucket}]::text[],to_jsonb(coalesce((control.data->>${bucket})::int,0)+1)),at=now()`;
+      });
       if ([401, 403].includes(res.status)) {
         this.blocked = true;
         await this
@@ -155,6 +225,7 @@ export class Provider {
     if (bootstrap) {
       const q = z
         .object({
+          plan: z.string().optional(),
           monthly_call_credit: z.number().int().positive(),
           current_remaining_monthly_calls: z.number().int().nonnegative(),
           rate_limit_request_per_minute: z.number().int().positive(),
@@ -172,8 +243,17 @@ export class Provider {
         .parse(body);
       if (q.current_remaining_monthly_calls > q.monthly_call_credit)
         throw Error("Untrusted provider quota");
+      const multiLimit =
+        q.plan &&
+        ["analyst", "pro", "enterprise"].includes(
+          q.plan.trim().toLowerCase(),
+        )
+          ? 50
+          : 1;
       await this
-        .db`update rwabit.quota set ceiling=${Math.min(q.monthly_call_credit, int("COINGECKO_EXPECTED_MONTHLY_LIMIT", 500000, 100000000))},used=greatest(used,${Math.max(q.current_total_monthly_calls ?? 0, q.monthly_call_credit - q.current_remaining_monthly_calls)}+greatest(0,attempts-${reservedAt})),rate=${Math.min(q.rate_limit_request_per_minute, q.api_key_rate_limit_request_per_minute || q.rate_limit_request_per_minute)},checked=now() where period=${month}`;
+        .db`insert into rwabit.control(id,data) values('pool-batch-entitlement',jsonb_build_object('limit',${multiLimit}::int,'period',${month}::text)) on conflict(id) do update set data=excluded.data,at=now()`;
+      await this
+        .db`update rwabit.quota set ceiling=${Math.min(q.monthly_call_credit, int("COINGECKO_EXPECTED_MONTHLY_LIMIT", 500000, 100000000))},used=greatest(used,${Math.max(q.current_total_monthly_calls ?? 0, q.monthly_call_credit - q.current_remaining_monthly_calls)}+greatest(0,attempts-${reservedAt.attempt})),rate=${Math.min(q.rate_limit_request_per_minute, q.api_key_rate_limit_request_per_minute || q.rate_limit_request_per_minute)},checked=now() where period=${month}`;
     }
     return body;
   }

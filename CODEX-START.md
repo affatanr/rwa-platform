@@ -1,4 +1,8 @@
-# Start prompt — paste into a new Codex chat in the RWAbit repository
+# Continuing RWAbit development
+
+Start with the actual checkout, AGENTS.md, the current market-data contract and docs/V0.2-PROGRESS.md. Resume the existing implementation. Use the specialized scheduler, budget, DEX coverage and operations skills when working in those areas. Follow README.md for bounded backfill and manual startup. Override ingestion in the test process. The dedicated database already has migrations 0000 and 0001. Paid validation and hosted changes require explicit approval.
+
+## Original foundation brief (historical)
 
 Use $rwabit-build, $rwabit-market-data, $rwabit-ui and $rwabit-quality. Build the RWAbit application end to end in this repository. AGENTS.md and docs/PRODUCT.md, MARKET-DATA.md, ARCHITECTURE.md and DESIGN.md are the approved specifications; docs/SOURCES.md contains official references. Keep the original rabbit logo in public/brand/ unchanged.
 

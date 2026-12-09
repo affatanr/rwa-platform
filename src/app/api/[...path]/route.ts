@@ -191,7 +191,13 @@ export async function GET(
     if (!entry || entry.until < Date.now()) {
       if (cache.size >= 400) cache.delete(cache.keys().next().value!);
       entry = {
-        until: Date.now() + (privateRead ? 20000 : cacheTTL()),
+        until:
+          Date.now() +
+          (privateRead
+            ? 20000
+            : ["venues", "quotes"].includes(path[0])
+              ? Math.max(120000, cacheTTL())
+              : cacheTTL()),
         value: lookup(path, p).then(async (r) => {
           await meter(r);
           return r;

@@ -45,7 +45,7 @@ async function batch(db: Sql, mode: ReturnType<typeof storageMode>) {
     const routesCleared =
       await tx`delete from rwabit.route where id in (select id from rwabit.route where closed<now()-${bounded("DB_CLOSED_ROUTE_DAYS", 30)}*interval '1 day' limit 1024)`;
     await tx`delete from rwabit.tier_activity where id in (select id from rwabit.tier_activity where at<now()-interval '30 days' order by at limit 1024)`;
-    await tx`delete from rwabit.control where id in (select id from rwabit.control where (id like 'venue-stage:%' and at<now()-interval '5 minutes') or (id like 'worker-minute:%' and at<now()-interval '7 days') order by at limit 2048)`;
+    await tx`delete from rwabit.control where id in (select id from rwabit.control where ((id like 'venue-stage:%' or id like 'cex-batch:%' or id like 'coin-fallback:%') and at<now()-interval '10 minutes') or (id like 'worker-minute:%' and at<now()-interval '7 days') order by at limit 2048)`;
     const scansCleared =
       await tx`delete from rwabit.scan where id in (select id from rwabit.scan where at<now()-${bounded("DB_SCAN_LOG_DAYS", 7)}*interval '1 day' limit 1024)`;
     await tx`delete from rwabit.quota where period < to_char(now() at time zone 'UTC'-interval '1 month','YYYY-MM')`;

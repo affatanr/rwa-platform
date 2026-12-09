@@ -41,3 +41,7 @@ Detailed observations retained for 48h, hourly market history up to 30d, subject
 ## Listed stocks and comparable quotes
 
 Include only verified publicly listed equity representations. Exclude private and Pre-IPO instruments from every public surface, wallet recognition and ticker polling. Quarantine unknown listings and structures. Require the same canonical quote on both legs in both modes, distinct venue families for Exchange Arbitrage, and documented comparable units across issuers. Keep displayed trading pairs, dynamic quote selection, the per-market volume filter and a separate option to hide low-volume warnings. A known 24h leg volume strictly below $2,000 triggers the warning throughout the scanner and route details. Unknown volume is a separate state.
+
+## Version 0.2 scanner and catalog
+
+Exchange Arbitrage shows native USDT and USDC comparisons. Scanner priority and highlighting refer to a route. Catalog priority refers to the stock’s effective scan tier. Each row can show its persisted refresh deadline. The priority, issuer, venue and quote filters operate on internal snapshots. The Cross-Issuer and TradFi tabs show Coming soon. Portfolio remains a read-only view of the highest eligible price for the held token.

@@ -8,13 +8,13 @@ RWAbit compares observed spot prices for tokenized stocks with verified Solana m
 
 ## Run locally
 
-Use WSL with Node 24.23.0 and the npm version from that installation. The dedicated database has the foundation and coverage migrations. The first live run populated verified observations. The stabilization changes use the existing schema.
+Use WSL with Node 24.23.0 and the npm version from that installation. The dedicated database has the foundation and coverage migrations. The first live run populated verified observations. Version 0.2 uses those same tables and views. A stopped worker can serve retained observations while current routes expire.
 
 ```bash
 nvm use
 npm ci
 npm run db:check
-npm run dev
+INGEST_ENABLED=false TRADFI_ENABLED=false npm run dev
 ```
 
 Open http://localhost:3000. For a fresh checkout, use the variable names in `.env.example` and set the two required server-side values in an ignored `.env`. Preserve an existing `.env`. The coverage views serve verified snapshots after migration and the first approved scan. Legacy unverified data and offline exports stay outside these views. Stale observations are available from the scanner’s status filter, and remain available on asset and route detail pages.
@@ -41,11 +41,8 @@ The web process now checks database capabilities. With the complete foundation a
 
 ## How CoinGecko API is used
 
-A single worker discovers underlying stocks, verifies their tokens, reads paginated spot tickers, and caches aggregate charts. It verifies exact mint, token, venue type, price direction and timestamps before ranking. Same-token comparisons show indicative gross spread, weaker-leg volume and directional 2% depth. Estimated net requires three explicit cost assumptions. Cross-issuer comparisons require equivalent economic rights and a sourced shares-per-token factor. The TradFi tab stays disabled pending feed and licensing verification.
+The worker reads RWA tickers, verifies native USDC or USDT market identities, and compares independent venues using timestamped last trades. It shares exchange requests between suitable due stocks and verifies Solana pool relationships separately. The five HOT and fifteen WARM seats belong to routes. Each stock needs only one refresh at its highest required priority. The catalog shows that effective asset tier. [Market-data contract](docs/MARKET-DATA.md) · [Measured coverage and costs](docs/V0.2-PROGRESS.md)
 
-PostgreSQL holds market snapshots, market-level history, route lifecycles, shared cache entries, reservations and scan state. Each upstream request reserves budget before HTTP. The scheduler reconciles account-wide usage, protects 50,000 of 500,000 credits and enforces a 450,000 total ceiling, caps the local rolling minute window, and adjusts cadence for observed pagination, coverage and storage pressure. Public filtering, sorting, paging, charts, watchlists and builds read internal data only. The development smoke uses a persisted cap shared across restarts. Continuous polling requires explicit opt-in through `INGEST_ENABLED`.
-
-Raw observations default to 48 hours. The maintenance job aggregates complete market-hours before deleting covered samples. Hourly observations and closed routes last 30 days and scan diagnostics last seven days. At 250 MB the worker warns, at 350 MB it compacts and slows sampling, and at 400 MB it pauses new detailed history. Bounded local response caches and monthly payload estimates reduce database traffic. Verify actual disk, WAL and billing egress in the Supabase dashboard.
 
 ## How Solana is used
 
@@ -57,25 +54,42 @@ Use the dedicated Supabase Session pooler locally. The checked-in public Supabas
 
 The tests use in-memory PostgreSQL through PGlite, including a real postgres.js connection to an ephemeral loopback port. They do not migrate, reset or seed the hosted project. Leave `TEST_DATABASE_URL` blank unless a separate test database is designated and verified. The browser suite uses Chromium's installed executable or `PLAYWRIGHT_CHROMIUM_EXECUTABLE`.
 
-## Before enabling continuous ingestion
+## First approved DEX backfill
 
-1. Use Node 24.23.0. Run the isolated tests and build below. PostgreSQL tests use PGlite; the screenshot test uses an optional private historical export.
-2. In the CoinGecko dashboard confirm billing boundaries, actual account-wide consumption, credit and minute limits, expiry and disabled overages. Configure the verified UTC timestamps in `COINGECKO_PERIOD_START` / `COINGECKO_PERIOD_END` and the conservative current usage in `COINGECKO_PERIOD_OPENING_USED`. Keep `INGEST_ENABLED=false` and `TRADFI_ENABLED=false`. Explicit dates must be renewed each billing period. Set `COINGECKO_ACCESS_EXPIRES_AT` for time-limited access.
-3. Run `npm run db:check` to verify the designated database. The hosted coverage migration is already applied. Review the dated equity directory before its 14-day expiry and review issuer/venue changes.
-4. Run `npm run worker:status` and `npm run worker:activity`. The latter reports the last 25 tier changes. A new database has no recorded tier membership until successful observations. The worker calculates its first forecast after reconciling account usage. Keep any one-shot verification inside the remaining cumulative smoke allowance.
-5. Only after **explicit approval to start continuous ingestion**, run `INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker` in a dedicated terminal and `npm run dev` in a second terminal. Inspect status and activity; use Ctrl-C in the worker terminal to stop. Check the saved ingestion flag in worker status before running a worker command. Opening any public page cannot start the worker.
+Use the existing database and billing period. The operating checks below read the database. The offline audit requires the private export under `.local/audit/`.
 
 ```bash
 nvm use
-npm ci
-npm run lint
-npm run typecheck
-npm test
-npm run build
-npm run test:e2e
+npm run db:check
+npm run worker:status
+npm run worker:activity
+npm run audit:dex
 ```
 
-`COINGECKO_SERVICE_RESERVE` starts at 30,000 credits. `RWABIT_PRIORITY_MIN_VOLUME_USD=0` enables warning-only behavior. Set it to 2000 to restrict priority ranking to routes meeting that minimum on both markets. The scanner's individual minimum-volume filter and warning control remain independent. [Offline audit, tier counts and budget example](docs/ASSET-COVERAGE.md)
+Check the worker lease, account-wide headroom, provider expiry, directory freshness and number of pending mint mappings. The dashboard supplies the UTC billing boundaries. A newly created period ledger also requires a confirmed usage baseline. Restarts within that period reuse the ledger. `RWABIT_RPM_CAP` optionally lowers the working rate.
+
+After approval for provider spending, run one bounded step while the worker is stopped. It acquires the leader lock, reconciles usage if due, checks the plan, and processes at most one token-pool page or one due pool batch. It saves its cursor and exits. It can use up to two provider attempts, including quota reconciliation.
+
+```bash
+INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker -- --dex-step
+npm run worker:status
+npm run worker:activity
+```
+
+After approval for continuous ingestion, start the regular worker in its own terminal. It resumes pending backfill and scheduled assets. Fresh, eligible ticker observations are required before a verified pool can contribute a public discrepancy. Check status as jobs complete. Use Ctrl-C to stop the worker.
+
+```bash
+INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker
+```
+
+For local verification, run the following commands with ingestion disabled for the shell. The database integration suite creates a temporary loopback PostgreSQL fixture. Browser tests start their own fixture-only production server.
+
+```bash
+(
+  export INGEST_ENABLED=false TRADFI_ENABLED=false
+  npm run lint && npm run typecheck && npm test && npm run build && npm run test:e2e
+)
+```
 
 ## Demo and submission
 

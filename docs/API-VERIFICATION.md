@@ -26,3 +26,17 @@ The worker verifies the Solana DEX registry and exchange metadata before classif
 [CoinGecko RWA API](https://docs.coingecko.com/reference/rwa-overview) · [Quota field definitions](https://docs.coingecko.com/reference/api-usage) · [Solana token accounts](https://solana.com/docs/rpc/http/gettokenaccountsbyowner) · [Supabase SSL verification](https://supabase.com/docs/guides/platform/ssl-enforcement)
 
 The revised eligibility and tier audit used zero CoinGecko market-data requests. The prior smoke counts above describe older eligibility rules. See [the current offline coverage report](ASSET-COVERAGE.md).
+
+## Version 0.2 verification, 7 December 2026
+
+The development run used the documentation MCP, the saved export, test adapters and read-only hosted inspection. Paid provider attempts during v0.2 development totaled **zero**. The prior ledger recorded 500 RPM, 5,987 accounted credits, 5,945 attempts and 2,082 service attempts. The working rate for that verified limit is 450 RPM before a lower operator cap or recovery backoff.
+
+| Source | Verified contract and runtime interpretation |
+|---|---|
+| Account usage | Account-wide usage and remaining credits cover all keys. Use the lower applicable rate and the account-wide ceiling. The published response lacks authoritative period start/end dates. For each new ledger, use operator-confirmed dates and opening usage. [Account usage](https://docs.coingecko.com/reference/api-usage) |
+| RWA tickers | Last trade, native last price, converted USD price and volume, provider flags, optional directional depth. Use actual timestamps. The public reference does not establish an instrument-specific freshness SLA. [RWA tickers](https://docs.coingecko.com/reference/rwas-id-tickers) |
+| Coin and exchange tickers | Both supply paginated ticker observations. The exchange request accepts multiple coin IDs, stable base/target ordering and optional depth. The documented Pro ticker refresh is about one minute. Identity, field completeness and age are checked on every response. [Coin tickers](https://docs.coingecko.com/reference/coins-id-tickers) · [Exchange tickers](https://docs.coingecko.com/reference/exchanges-id-tickers) |
+| Token pools | Discovery supplies network-qualified token relationships, an exact pool address, DEX, pool-implied prices, reserves and volume. The worker checks supplied related token attributes for conflicting identities. It preserves a cursor for the 20-pool pages and withholds incomplete sets. [Pools by token](https://docs.coingecko.com/reference/top-pools-contract-address) |
+| Multi-pool | Analyst and higher plans support up to 50 addresses per request. Missing addresses may be omitted. An unrecognized or expired local plan confirmation limits the batch to one. Pool data can update much faster than the worker's daily identity revalidation. Market publication still requires matching fresh ticker trades. [Multiple pools](https://docs.coingecko.com/reference/pools-addresses) |
+
+A sequential fixture with five due stocks and two known exchanges used two successful pages in place of five asset pages. Two verified pools also shared one request in the PostgreSQL test. These measure conditional savings. Extra pagination, uncovered markets and provider errors still consume attempts. The first explicitly approved live run should compare endpoint counters, completed jobs, pool proofs, accepted markets and actual delay using the README procedure.

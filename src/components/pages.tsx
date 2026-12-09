@@ -51,6 +51,7 @@ const catalogColumns: ColumnDef<AssetRow>[] = [
   { accessorKey: "volume" },
   { accessorKey: "spread" },
 ];
+import { Countdown, IssuerOptions } from "./priority";
 export function Assets() {
   "use no memo";
   const [q, setQ] = useState(""),
@@ -58,10 +59,14 @@ export function Assets() {
     [size, setSize] = useState(25),
     [sort, setSort] = useState("cap"),
     [dir, setDir] = useState("desc");
+  const [priority, setPriority] = useState(""),
+    [issuer, setIssuer] = useState("");
   const r = useRead<Page<AssetRow>>(
     "assets?" +
       new URLSearchParams({
         q,
+        priority,
+        issuer,
         page: String(page),
         pageSize: String(size),
         sort,
@@ -103,6 +108,29 @@ export function Assets() {
               }}
             />
           </label>
+          <select
+            aria-label="Asset priority"
+            value={priority}
+            onChange={(e) => {
+              setPriority(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All priorities</option>
+            {["HOT", "WARM", "COLD", "ULTRA COLD", "DORMANT"].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Asset issuer"
+            value={issuer}
+            onChange={(e) => {
+              setIssuer(e.target.value);
+              setPage(1);
+            }}
+          >
+            <IssuerOptions />
+          </select>
         </div>
         <div className="tableScroll">
           <table>
@@ -115,9 +143,11 @@ export function Assets() {
                   ["Venues", ""],
                   ["Tokenized price", "price"],
                   ["24h change", ""],
-                  ["Market cap", "cap"],
+                  ["Tokenized market cap", "cap"],
                   ["24h volume", "volume"],
                   ["Max spread", "spread"],
+                  ["Priority", ""],
+                  ["Next update", ""],
                 ].map(([name, key]) => (
                   <th key={name}>
                     {key ? (
@@ -142,12 +172,19 @@ export function Assets() {
             </thead>
             <tbody>
               {rows.map((a) => (
-                <tr key={a.id}>
+                <tr
+                  key={a.id}
+                  data-tier={
+                    ["HOT", "WARM"].includes(a.assetTier ?? "")
+                      ? a.assetTier
+                      : undefined
+                  }
+                >
                   <td>
                     <StarButton id={a.id} kind="stocks" />
                   </td>
                   <td>
-                    <AssetName {...a} />
+                    <AssetName {...a} priority={a.assetTier} />
                   </td>
                   <td>
                     {a.tokens.length} /{" "}
@@ -155,10 +192,24 @@ export function Assets() {
                   </td>
                   <td>{a.venues}</td>
                   <td>{money(a.price)}</td>
-                  <td>{pct(a.change)}</td>
+                  <td
+                    className={
+                      Number(a.change) > 0
+                        ? "positive"
+                        : Number(a.change) < 0
+                          ? "negative"
+                          : undefined
+                    }
+                  >
+                    {pct(a.change)}
+                  </td>
                   <td>{money(a.cap, true)}</td>
                   <td>{money(a.volume, true)}</td>
                   <td>{pct(a.spread)}</td>
+                  <td>{a.assetTier ?? "—"}</td>
+                  <td>
+                    <Countdown due={a.nextDueAt} />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -176,7 +227,9 @@ export function Assets() {
                     : "No matching assets"
             }
           >
-            Only verified tokenized stocks appear in the catalog.
+            {q || priority || issuer
+              ? "Adjust the search, priority or issuer filter to see more stocks."
+              : "Only verified tokenized stocks appear in the catalog."}
           </Empty>
         )}
         <Pager
@@ -238,12 +291,15 @@ export function AssetDetail({ id }: { id: string }) {
   const r = useRead<AssetRow & { markets: Leg[] }>(
     "assets/" + encodeURIComponent(id),
   );
-  const chart = useRead<{ prices: [number, number][] }>(
-    "assets/" + encodeURIComponent(id) + "/history",
-  );
+  const chart = useRead<{
+    prices: [number, number][];
+    basis?: string;
+    unit?: string;
+  }>("assets/" + encodeURIComponent(id) + "/history");
   const [mode, setMode] = useState("exchange");
   const related = useRead<Page<Pair>>(
     "opportunities?asset=" + encodeURIComponent(id) + "&mode=" + mode,
+    mode === "exchange",
   );
   const a = r.data;
   if (!a)
@@ -286,9 +342,11 @@ export function AssetDetail({ id }: { id: string }) {
         <section className="panel padded">
           <h2>Tokenized price</h2>
           <strong className="big">{money(a.price)}</strong>
-          <small>7-day aggregate token price · USD</small>
+          <small>
+            {chart.data?.basis ?? "7-day aggregate token price · USD"}
+          </small>
           {points.length ? (
-            <Chart points={points} one />
+            <Chart points={points} one unit={chart.data?.unit} />
           ) : (
             <p>Aggregate chart unavailable.</p>
           )}
@@ -326,7 +384,9 @@ export function AssetDetail({ id }: { id: string }) {
             <span>
               {l.flag
                 ? "Flagged"
-                : r.dataUpdatedAt - Date.parse(l.at) > 900000
+                : r.dataUpdatedAt - Date.parse(l.at) > 900000 ||
+                    r.dataUpdatedAt - Date.parse(l.observed) >
+                      Math.max(300000, l.interval * 2000)
                   ? "Stale"
                   : "Indicative"}
             </span>
@@ -352,14 +412,12 @@ export function AssetDetail({ id }: { id: string }) {
             </button>
           ))}
         </div>
-        {related.data?.items.length ? (
+        {mode !== "exchange" ? (
+          <p className="muted">Coming soon</p>
+        ) : related.data?.items.length ? (
           <RouteLinks items={related.data.items} />
         ) : (
-          <p className="muted">
-            {mode === "tradfi"
-              ? "Stock reference feed disabled."
-              : "No qualifying comparisons."}
-          </p>
+          <p className="muted">No qualifying comparisons.</p>
         )}
       </section>
     </>
@@ -395,6 +453,12 @@ function LegCard({ l, label }: { l: Leg; label: string }) {
         <dd>{stamp(l.fetched)}</dd>
         <dt>24h volume</dt>
         <dd>{money(l.volume, true)}</dd>
+        {l.kind === "DEX" && (
+          <>
+            <dt>Verified pool liquidity</dt>
+            <dd>{money(l.liquidity, true)}</dd>
+          </>
+        )}
         <dt>2% up / down depth</dt>
         <dd>
           {money(l.up, true)} / {money(l.down, true)}
@@ -507,9 +571,9 @@ export function Detail({ id }: { id: string }) {
         {points.length ? (
           <>
             <p className="muted">
-              {h.data?.resolution}s resolution · {spreads.length} aligned
-              observations · Min{" "}
-              {pct(spreads.length ? Math.min(...spreads) : null)} / Avg{" "}
+              {h.data?.resolution}s resolution · {spreads.length} aligned bucket
+              closes · Min {pct(spreads.length ? Math.min(...spreads) : null)} /
+              Avg{" "}
               {pct(
                 spreads.length
                   ? spreads.reduce((a, b) => a + b, 0) / spreads.length
@@ -518,7 +582,15 @@ export function Detail({ id }: { id: string }) {
               / Max {pct(spreads.length ? Math.max(...spreads) : null)}
             </p>
             <h3>Comparable leg prices · {p.low.quote}</h3>
-            <Chart points={points} unit={p.low.quote} sync={id} />
+            <Chart
+              points={points}
+              unit={p.low.quote}
+              sync={id}
+              labels={[
+                p.low.name + " · " + p.low.symbol + "/" + p.low.quote,
+                p.high.name + " · " + p.high.symbol + "/" + p.high.quote,
+              ]}
+            />
             <h3>Signed spread · %</h3>
             <Chart points={points} spread sync={id} />
           </>
@@ -551,6 +623,17 @@ export function Detail({ id }: { id: string }) {
                 />
               </label>
             ))}
+          </div>
+          <div className="calcSummary">
+            <span>
+              Current gross spread <b>{pct(p.spread)}</b>
+            </span>
+            <span>
+              Estimated gross profit <b>{money(net?.gross)}</b>
+            </span>
+            <span>
+              Total estimated costs <b>{money(net?.costs)}</b>
+            </span>
           </div>
           <p>
             Estimated net{" "}

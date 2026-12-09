@@ -1,3 +1,4 @@
+import { proof } from "./pool-fixture";
 import { describe, it, expect } from "vitest";
 import { pairs, usable } from "../src/lib/domain";
 import { estimate } from "../src/lib/money";
@@ -134,6 +135,8 @@ describe("indicative comparisons", () => {
   it("requires all cost assumptions", () => {
     expect(estimate("4", "1000", "", "0")).toBeNull();
     expect(estimate("4", "1000", "0.3", "2")).toEqual({
+      gross: "40",
+      costs: "5",
       usd: "35",
       pct: "3.5",
     });
@@ -187,7 +190,9 @@ it("requires verified stock metadata and case-sensitive DEX base", () => {
     trade_url: "https://untrusted.example/market",
   };
   expect(
-    legsOf([raw], "s", t, { dx: { kind: "DEX" } }, at, 120)[0].url,
+    legsOf([raw], "s", t, { dx: { kind: "DEX" } }, at, 120, undefined, [
+      proof("s", t[0], "dx", raw.target, at),
+    ])[0].url,
   ).toBeNull();
   expect(
     legsOf(
@@ -199,4 +204,32 @@ it("requires verified stock metadata and case-sensitive DEX base", () => {
       120,
     ),
   ).toEqual([]);
+});
+
+it("aligns neighboring bucket closes only once, records actual timestamps, and leaves gaps", () => {
+  const [route] = pairs(a, [l, h], false);
+  const points = alignHistory(
+    route,
+    [
+      { market: "a", time: 59000, price: "105" },
+      { market: "a", time: 58000, price: "100" },
+      { market: "b", time: 61000, price: "105" },
+      { market: "a", time: 600000, price: "108" },
+    ],
+    60000,
+  );
+  expect(points[0]).toMatchObject({
+    low: 105,
+    high: 105,
+    spread: 0,
+    lowTime: 59000,
+    highTime: 61000,
+  });
+  expect(points[1]).toMatchObject({ low: null, high: null, spread: null });
+  expect(points[2].spread).toBeNull();
+  expect(estimate("0.25", "100", "1", "2")).toMatchObject({
+    usd: "-2.75",
+    pct: "-2.75",
+  });
+  expect(estimate("1", "0", "0", "0")).toBeNull();
 });

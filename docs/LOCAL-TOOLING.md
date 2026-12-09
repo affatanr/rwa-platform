@@ -22,3 +22,5 @@ Optional Supabase MCP: Dashboard > Connect > MCP, scope to RWAbit project, Read-
 
 ## Git boundary
 All `.agents/`, `.codex/`, `skills-lock.json` and actual `.env` stay local. Public `.env.example`, specs, SVGs, AGENTS.md and application code can be tracked. Do not commit the downloaded ZIP. Remove older exceptions for any local skill/config. `git check-ignore -v .env .agents/ .codex/ skills-lock.json` and `git ls-files -- .env .agents/ .codex/ skills-lock.json` (must be empty) before staging. Review staged files privately. Commit message: `chore: initialize RWAbit project`.
+
+The v0.2 project skills include the four general RWAbit skills and four specialized skills for scheduling, budget, DEX evidence and operations. Activation guidance is in AGENTS.md. All eight are local. To share selected guidance separately, copy the reviewed project-authored text into a tracked documentation directory. Keep the tooling directory, third-party skills, credentials and configuration under the existing ignore policy.

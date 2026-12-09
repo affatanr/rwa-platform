@@ -1,7 +1,22 @@
+import { createHash } from "node:crypto";
 export const tiers = ["HOT", "WARM", "COLD", "ULTRA COLD", "DORMANT"] as const;
-export const targets = [120, 300, 0, 21600, 1209600] as const;
+export const targets = [60, 120, 0, 21600, 1209600] as const;
 export const periodCap = (limit: number) =>
   Math.max(0, Math.min(450000, limit - 50000));
+// Stable sub-interval phases separate near-simultaneous completions. A late
+// worker plans one future observation, even if many old deadlines were missed.
+export function recurringDeadline(
+  asset: string,
+  started: number,
+  seconds: number,
+  now = Date.now(),
+) {
+  const period = seconds * 1000,
+    window = Math.min(5000, Math.max(1000, Math.floor(period / 30))),
+    phase = createHash("sha256").update(asset).digest().readUInt32BE() % window;
+  const target = Math.max(started + period, now + 1000);
+  return target + ((phase - (target % window) + window) % window);
+}
 export function billingPeriod(now = Date.now()) {
   const start = Date.parse(process.env.COINGECKO_PERIOD_START || ""),
     end = Date.parse(process.env.COINGECKO_PERIOD_END || "");
@@ -105,9 +120,9 @@ export function forecast(
     ),
   );
   const regular = Math.max(0, Math.floor((remaining - overhead) * 0.97));
-  const demand = counts.map((n, i) => n * Math.max(1, costs[i]) * seconds);
+  const demand = counts.map((n, i) => n * Math.max(0.25, costs[i]) * seconds);
   const fixed =
-    demand[0] / 120 + demand[1] / 300 + demand[3] / 21600 + demand[4] / 1209600;
+    demand[0] / 60 + demand[1] / 120 + demand[3] / 21600 + demand[4] / 1209600;
   // Preserve some progression through every non-empty tier under pressure.
   const factor = Math.max(
     1,
@@ -116,11 +131,11 @@ export function forecast(
   );
   const availableCold = regular - fixed / factor;
   const cold = Math.ceil(
-    Math.max(301 * factor, demand[2] / Math.max(1, availableCold)),
+    Math.max(121 * factor, demand[2] / Math.max(1, availableCold)),
   );
   const intervals = [
+    Math.ceil(60 * factor),
     Math.ceil(120 * factor),
-    Math.ceil(300 * factor),
     cold,
     Math.max(Math.ceil(21600 * factor), cold + 1),
     0,
@@ -159,16 +174,17 @@ export function fitCapacity(
 ) {
   if (!Number.isFinite(jobsPerMinute) || jobsPerMinute <= 0 || !plan.regular)
     return plan;
-  const capacity = jobsPerMinute * (discovering ? 7 / 8 : 1),
+  const serviceSlot = Math.min(1, jobsPerMinute / 3);
+  const capacity = jobsPerMinute - (discovering ? serviceSlot : 0),
     demand = plan.counts.map((n, i) => (n * 60) / plan.intervals[i]);
   const priority = demand[0] + demand[1],
     background = demand.slice(2).reduce((a, b) => a + b, 0);
-  const priorityCapacity = capacity - (background ? jobsPerMinute / 8 : 0);
+  const priorityCapacity =
+    capacity - (background ? Math.min(background, serviceSlot) : 0);
   const priorityFactor = Math.max(1, priority / priorityCapacity);
   const backgroundFactor = Math.max(
     1,
-    background /
-      Math.max(jobsPerMinute / 8, capacity - priority / priorityFactor),
+    background / Math.max(serviceSlot, capacity - priority / priorityFactor),
   );
   if (priorityFactor === 1 && backgroundFactor === 1) return plan;
   const intervals = plan.intervals.map((s, i) =>

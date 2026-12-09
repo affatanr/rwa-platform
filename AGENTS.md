@@ -15,6 +15,18 @@ RWAbit is a public, read-only Solana tokenized-stock price discrepancy scanner f
 ## Workflow
 Use `$rwabit-build` for implementation, `$rwabit-market-data` for data/financial logic, `$rwabit-ui` for screens and `$rwabit-quality` for verification. Use installed CoinGecko and Solana skills/MCPs, frontend-design, React best practices, web design guidelines, shadcn and Playwright when relevant. Discover actual skill/tool names; never claim a tool ran if it did not. If an MCP is unavailable, consult official docs and report the limitation. Avoid large discovery bursts. Read the relevant spec sections rather than loading every file for every small task.
 
+For v0.2, use `rwabit-worker-scheduler` for global route seats, deduplicated stock scans, deadlines and queue fairness. Use `rwabit-api-budget` for rate windows, period accounting, reconciliation and batch cost. Use `rwabit-dex-coverage` for exact pool/mint evidence, aliases, supported quotes and backfill. Use `rwabit-operations` for read-only status, local startup and approved worker steps. Keep project skills under the existing local ignore policy. The operating procedure is in README.md and measured release evidence is in docs/V0.2-PROGRESS.md.
+
+## Delegation
+
+Handle trivial work directly. When delegation saves effort, give each agent one question or deliverable, the necessary paths and prior findings, and a clear stopping point. Prefer a fresh, narrow context. Keep at most three subagents active and assign each writable file to one owner at a time. Only the main agent delegates.
+
+- Use `explorer` for targeted repository tracing, official documentation research and redacted log analysis, `test_runner` for named checks, and `documentation` for scoped documentation edits.
+- Give `frontend` and `backend` isolated implementation tasks with explicit file ownership. Use `reviewer` for a focused independent review when the risk warrants it.
+- The main agent owns complex architecture, security decisions, financial calculations, market identity verification, API budget invariants and final integration. Escalate to a stronger model only when a concrete blocker or risk warrants the extra cost.
+- Share findings and test results before assigning follow-up work. Avoid duplicate research, scans and test runs. Ask for concise reports with file references, commands, outcomes and unresolved issues.
+- Use the relevant RWAbit skills and authorized MCP tools. Delegation grants no additional permissions. Paid ingestion, hosted migrations, database resets, commits, pushes and deployments each require explicit user approval.
+
 ## Non-negotiable
 - Real data in production, no fake opportunities, no fabricated addresses or trade URLs. Test fixtures are allowed only in tests or explicit, clearly marked demo mode.
 - Verified publicly listed stocks with eligible Solana representations only. Exclude private and Pre-IPO instruments everywhere. Require identical canonical quotes, distinct venue families for exchange comparisons, and spot markets only. Separate same-token, cross-issuer and stock-vs-token views. Do not imply a spread is executable arbitrage.

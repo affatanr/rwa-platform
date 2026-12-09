@@ -67,6 +67,7 @@ export function LegLine({ l, issuer }: { l: Leg; issuer?: boolean }) {
     </div>
   );
 }
+import { Countdown, issuerNames } from "./priority";
 const modes = [
   { id: "exchange", label: "Exchange Arbitrage", icon: ArrowLeftRight },
   { id: "issuer", label: "Cross-Issuer", icon: GitCompareArrows },
@@ -158,10 +159,11 @@ export function Scanner() {
             </button>
           ))}
         </div>
-        {mode === "tradfi" ? (
-          <Empty title="Stock reference feed is disabled">
-            TradFi comparisons require a licensed stock feed with verified
-            market hours and quote timestamps.
+        {mode !== "exchange" ? (
+          <Empty title="Coming soon">
+            {mode === "issuer"
+              ? "Cross-Issuer comparisons require verified instrument terms and share ratios."
+              : "TradFi vs DeFi requires a licensed stock feed and verified market hours."}
           </Empty>
         ) : (
           <ScannerTable key={mode} mode={mode} />
@@ -178,6 +180,8 @@ export function Scanner() {
   );
 }
 const optional = [
+  ["priority", "Priority"],
+  ["next", "Next update"],
   ["net", "Est. net"],
   ["duration", "Duration"],
   ["volume", "24h volume"],
@@ -221,7 +225,11 @@ export function Trend({ points }: { points: (number | null)[] }) {
 function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
   const router = useRouter();
   const [saved, setSaved] = useLocal<Filters>("filters." + mode, defaults);
-  const f = { ...defaults, ...saved };
+  const f = {
+    ...defaults,
+    ...saved,
+    quote: ["usd-coin", "tether"].includes(saved.quote) ? saved.quote : "",
+  };
   const [cols, setCols] = useLocal<string[]>(
     "columns." + mode,
     optional.map((c) => c[0]),
@@ -246,6 +254,7 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
     q: query,
     exclude: f.exclude.join(","),
     groups: f.groups.join(","),
+    priority: f.priority,
     issuer: f.issuer,
     quote: f.quote,
     hideLow: String(f.hideLow),
@@ -286,12 +295,15 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
     f.groups.length +
     [
       f.issuer,
+      f.priority,
+      f.quote,
       f.minSpread,
       f.minVolume,
       f.minDepth,
       f.minDuration,
       f.age,
       f.watch,
+      f.hideLow,
       f.status !== "current",
     ].filter(Boolean).length;
   return (
@@ -354,6 +366,48 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
           </DialogBox>
         </div>
       </div>
+      {active > 0 && (
+        <div className="filterChips" aria-label="Active filters">
+          {Object.entries(f).flatMap(([key, value]) => {
+            if (
+              ![
+                "issuer",
+                "priority",
+                "quote",
+                "exclude",
+                "groups",
+                "minSpread",
+                "minDepth",
+                "minVolume",
+                "minDuration",
+                "age",
+                "watch",
+                "hideLow",
+                "status",
+              ].includes(key) ||
+              !value ||
+              value === "current"
+            )
+              return [];
+            return (Array.isArray(value) ? value : [String(value)]).map((v) => (
+              <button
+                key={key + v}
+                onClick={() =>
+                  set({
+                    ...f,
+                    [key]: Array.isArray(value)
+                      ? value.filter((x) => x !== v)
+                      : defaults[key as keyof Filters],
+                  })
+                }
+                aria-label={"Remove " + key + " " + v}
+              >
+                {key} · {issuerNames[v] ?? v} ×
+              </button>
+            ));
+          })}
+        </div>
+      )}
       <div className="tableScroll">
         <table className="scannerTable">
           <thead>
@@ -381,8 +435,8 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
                   key={row.id}
                   data-tier={
                     mode === "exchange" &&
-                    (row.tier === "HOT" || row.tier === "WARM")
-                      ? row.tier
+                    (row.routeTier === "HOT" || row.routeTier === "WARM")
+                      ? row.routeTier
                       : undefined
                   }
                   onClick={() => router.push("/opportunities/" + row.id)}
@@ -394,7 +448,7 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
                     <AssetName
                       {...row}
                       id={row.asset}
-                      priority={mode === "exchange" ? row.tier : null}
+                      priority={mode === "exchange" ? row.routeTier : null}
                     />
                   </td>
                   <td className="pairCell">
@@ -415,7 +469,11 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
                   </td>
                   {visible.map(([k]) => (
                     <td key={k} className="numeric">
-                      {k === "net" ? (
+                      {k === "priority" ? (
+                        (row.routeTier ?? "—")
+                      ) : k === "next" ? (
+                        <Countdown due={row.nextDueAt} />
+                      ) : k === "net" ? (
                         pct(net?.pct)
                       ) : k === "duration" ? (
                         duration(row.since, row.seen)

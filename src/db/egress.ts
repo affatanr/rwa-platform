@@ -5,13 +5,13 @@ export function egressPolicy(bytes: number, day: number, days: number) {
     projected,
     status:
       projected >= 4e9 ? "reduced" : projected >= 3e9 ? "warning" : "normal",
-    ttl: projected >= 4e9 ? 120000 : 20000,
+    ttl: projected >= 4e9 ? 120000 : 12000,
   };
 }
 // Count estimated DB-derived payload bytes only on cache misses. Flush in batches per web process.
 let bytes = 0,
   last = 0,
-  ttl = 20000;
+  ttl = 12000;
 let flushing = false;
 export function cacheTTL() {
   return ttl;

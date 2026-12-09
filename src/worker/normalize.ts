@@ -1,5 +1,6 @@
+import { resolveAlias, type PoolProof } from "./dex";
 import { listing, eligibleProduct } from "./eligibility";
-import { quoteIdentity, venueFamily } from "./quotes";
+import { stableMints, quoteIdentity, venueFamily } from "./quotes";
 import { issuerFacility } from "../lib/venues";
 import { z } from "zod";
 import { isAddress } from "@solana/addresses";
@@ -141,6 +142,32 @@ export const coverageCounters = () => ({
   dexNormalizedRows: 0,
   issuerFacility: 0,
 });
+type AliasDecision = { pool: string | null; reason: string; expires: number };
+export type AliasCache = {
+  revision: string;
+  decisions: Record<string, AliasDecision>;
+};
+export function aliasCache(
+  proofs: PoolProof[],
+  tokens: Token[],
+  previous?: AliasCache,
+): AliasCache {
+  const revision = idFor(
+    ...tokens.map((t) => [t.id, t.issuer, t.mint].join(":")).sort(),
+    ...proofs.map((p) => p.pool + ":" + p.verified).sort(),
+  );
+  return {
+    revision,
+    decisions:
+      previous?.revision === revision
+        ? Object.fromEntries(
+            Object.entries(previous.decisions).filter(
+              ([, v]) => v.expires > Date.now(),
+            ),
+          )
+        : {},
+  };
+}
 export function legsOf(
   rows: unknown[],
   asset: string,
@@ -149,6 +176,9 @@ export function legsOf(
   now: string,
   interval: number,
   diagnostics = coverageCounters(),
+  proofs: PoolProof[] = [],
+  aliases?: AliasCache,
+  sourceTimes?: Map<unknown, string>,
 ) {
   const unique = new Map<string, Leg>();
   for (const row of rows) {
@@ -189,17 +219,80 @@ export function legsOf(
       if (dex) diagnostics.dexProductMismatch++;
       continue;
     }
-    if (dex && t.base !== token.mint) {
-      diagnostics.dexBaseMismatch++;
+    const observed = sourceTimes?.get(row) ?? now;
+    const time = Date.parse(observed);
+    const key = dex
+      ? idFor(
+          asset,
+          token.id,
+          token.issuer,
+          token.mint,
+          t.base,
+          t.target,
+          t.target_coin_id ?? "",
+          t.market.identifier,
+        )
+      : "";
+    const cached = aliases?.decisions[key];
+    const proof = !dex
+      ? null
+      : cached && cached.expires > time
+        ? (proofs.find(
+            (p) =>
+              p.pool === cached.pool &&
+              p.verified <= time &&
+              p.verified + 7 * 86400000 > time,
+          ) ?? null)
+        : resolveAlias(
+            asset,
+            token,
+            t.base,
+            t.target,
+            t.target_coin_id ?? "",
+            t.market.identifier,
+            proofs,
+            time,
+          );
+    if (
+      dex &&
+      aliases &&
+      (!cached || cached.expires <= time) &&
+      Object.keys(aliases.decisions).length < 64
+    ) {
+      const reason = proof
+        ? "verified"
+        : !Object.hasOwn(stableMints, t.target_coin_id ?? "")
+          ? "unsupported quote"
+          : proofs.some(
+                (p) => p.coin === token.id && p.dex === t.market.identifier,
+              )
+            ? "conflicting or ambiguous alias"
+            : "no verified pool";
+      aliases.decisions[key] = {
+        pool: proof?.pool ?? null,
+        reason,
+        expires: proof ? proof.verified + 7 * 86400000 : time + 3600000,
+      };
+    }
+    if (
+      dex &&
+      (!proof ||
+        tokens.some(
+          (other) =>
+            other.id !== token.id &&
+            other.mint.toUpperCase() === token.mint.toUpperCase(),
+        ))
+    ) {
+      if (!t.target_coin_id || !Object.hasOwn(stableMints, t.target_coin_id))
+        diagnostics.dexQuoteUnresolved++;
+      else diagnostics.dexBaseMismatch++;
       continue;
     }
-    if (v.kind === "CEX" && t.base.toUpperCase() !== token.symbol.toUpperCase())
-      continue;
+    if (!dex && t.base.toUpperCase() !== token.symbol.toUpperCase()) continue;
     const quote = quoteIdentity(
       v.kind,
-      t.target,
+      proof?.quote ?? t.target,
       t.target_coin_id,
-      t.market.identifier,
     );
     const nativePrice = number(t.last);
     if (!quote) {
@@ -238,6 +331,15 @@ export function legsOf(
     const nonneg = (x: unknown) => (Number(x) >= 0 ? number(x) : null);
     const leg: Leg = {
       id,
+      ...(proof
+        ? {
+            pool: proof.pool,
+            baseAlias: t.base,
+            quoteAlias: t.target,
+            liquidity: proof.liquidity,
+            evidenceAt: new Date(proof.verified).toISOString(),
+          }
+        : {}),
       asset,
       mint: token.mint,
       coin: token.id,
@@ -252,10 +354,10 @@ export function legsOf(
       family: venueFamily(t.market.identifier),
       price,
       volume: nonneg(t.converted_volume?.usd),
-      up: nonneg(t.cost_to_move_up_usd),
-      down: nonneg(t.cost_to_move_down_usd),
+      up: dex ? null : nonneg(t.cost_to_move_up_usd),
+      down: dex ? null : nonneg(t.cost_to_move_down_usd),
       at,
-      observed: now,
+      observed,
       fetched: date(t.last_fetch_at),
       interval,
       flag: t.is_stale || t.is_anomaly,

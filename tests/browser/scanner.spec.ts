@@ -13,7 +13,8 @@ async function fixture(page: Page) {
     venue: "alpha",
     name: "Alpha",
     kind: "CEX",
-    quote: "USD",
+    quote: "USDC",
+    quoteId: "usd-coin",
     price: "100",
     volume: "1999",
     up: "200",
@@ -175,11 +176,9 @@ for (const width of [1440, 1024, 390])
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.getByRole("button", { name: "Cross-Issuer" }).click();
-    await expect(page.getByText("No matching discrepancies")).toBeVisible();
+    await expect(page.getByText(/Coming soon/i).first()).toBeVisible();
     await page.getByRole("button", { name: "TradFi vs DeFi" }).click();
-    await expect(
-      page.getByText("Stock reference feed is disabled"),
-    ).toBeVisible();
+    await expect(page.getByText(/Coming soon/i).first()).toBeVisible();
     expect(errors).toEqual([]);
   });
 test("hierarchical filters, reset, columns and search", async ({ page }) => {
@@ -387,7 +386,7 @@ test("pending coverage is explicit on the scanner and catalog and preserves save
       .getByText("Awaiting verified market coverage", { exact: true }),
   ).toBeVisible();
 });
-test("persisted priority colors and labels follow all asset routes in both themes", async ({
+test("persisted route priorities color individual routes in both themes", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -414,13 +413,15 @@ test("persisted priority colors and labels follow all asset routes in both theme
       ["Second example", "WARM", "3.5"],
       ["First example", "HOT", "1.8"],
       ["Third example", "COLD", "1.1"],
-      ["First example", "HOT", "0.3"],
+      ["First example", "COLD", "0.3"],
     ].map(([name, tier, spread], i) => ({
       id: "fixture-" + i,
       asset: name,
       symbol: ["WME", "HTE", "CDE", "HTE"][i],
       name: name + " · Test fixture",
-      tier,
+      routeTier: tier,
+      assetTier: "HOT",
+      nextDueAt: new Date(Date.now() + 60000).toISOString(),
       spread,
       mode: "exchange",
       low: { ...legs, name: "Example A", venue: "alpha" },
@@ -440,13 +441,21 @@ test("persisted priority colors and labels follow all asset routes in both theme
   await page.goto("/");
   const rows = page.locator(".scannerTable tbody tr"),
     hot = rows.filter({ has: page.getByRole("img", { name: "HOT priority" }) });
-  await expect(hot).toHaveCount(2);
+  await expect(hot).toHaveCount(1);
   await expect(rows.locator("text=WARM priority")).toHaveCount(1);
   for (const theme of ["light", "dark"]) {
     if (theme === "dark")
       await page.getByRole("button", { name: "Switch to dark theme" }).click();
     await page.mouse.move(1, 1);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(rows.nth(0)).toHaveCSS(
+      "background-color",
+      theme === "light" ? "rgb(255, 241, 230)" : "rgb(86, 54, 25)",
+    );
+    await expect(rows.nth(1)).toHaveCSS(
+      "background-color",
+      theme === "light" ? "rgb(251, 226, 228)" : "rgb(97, 43, 53)",
+    );
     const styles = await rows.evaluateAll((rs) =>
       rs.map((r) => ({
         tier: r.getAttribute("data-tier"),
@@ -455,17 +464,148 @@ test("persisted priority colors and labels follow all asset routes in both theme
         height: r.getBoundingClientRect().height,
       })),
     );
-    expect(styles.map((s) => s.tier)).toEqual(["WARM", "HOT", null, "HOT"]);
+    expect(styles.map((s) => s.tier)).toEqual(["WARM", "HOT", null, null]);
     expect(new Set(styles.map((s) => s.bg)).size).toBe(3);
     expect(new Set(styles.map((s) => s.height)).size).toBe(1);
     expect(styles[0].outline).toBe("solid");
     expect(styles[1].outline).toBe("solid");
     await page
       .locator(".scannerTable")
-      .screenshot({ path: "docs/images/scanner-tiers-" + theme + ".png" });
+      .screenshot({
+        path: "docs/images/v02-route-priorities-" + theme + ".png",
+      });
     await rows.nth(1).hover();
-    expect(
-      await rows.nth(1).evaluate((r) => getComputedStyle(r).backgroundColor),
-    ).not.toBe(styles[1].bg);
+    await expect(rows.nth(1)).not.toHaveCSS("background-color", styles[1].bg);
   }
+});
+for (const size of [25, 50, 100])
+  test("footer bounds with " + size + " routes", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.route("**/api/opportunities?**", async (r) => {
+      const at = new Date().toISOString(),
+        leg = {
+          asset: "sample",
+          mint,
+          coin: "sample-token",
+          issuer: "test",
+          symbol: "EXM",
+          venue: "alpha",
+          name: "Example venue",
+          kind: "CEX",
+          quote: "USDC",
+          price: "100",
+          volume: "3000",
+          at,
+          observed: at,
+          interval: 60,
+          url: null,
+          logo: null,
+        };
+      const items = Array.from({ length: size }, (_, i) => ({
+        id: "test-" + i,
+        tier: i === size - 1 ? "WARM" : "COLD",
+        routeTier: i === size - 1 ? "WARM" : "COLD",
+        asset: "test",
+        symbol: "TEST",
+        name: "Layout fixture",
+        image: null,
+        mode: "exchange",
+        low: leg,
+        high: { ...leg, venue: "beta" },
+        spread: "1",
+        volume: "3000",
+        depth: null,
+        since: at,
+        seen: at,
+        partial: false,
+      }));
+      await r.fulfill({
+        json: { items, total: size, page: 1, pageSize: size },
+      });
+    });
+    await page.goto("/");
+    await expect(page.locator(".scannerTable tbody tr")).toHaveCount(size);
+    const geometry = await page.evaluate(() => {
+      const footer = document.querySelector("footer")!.getBoundingClientRect();
+      return {
+        extra:
+          document.documentElement.scrollHeight -
+          Math.max(innerHeight, footer.bottom + scrollY),
+        overflow: [...document.querySelectorAll("body *")]
+          .filter(
+            (el) =>
+              el.getBoundingClientRect().top > footer.bottom &&
+              el.getBoundingClientRect().height > 0,
+          )
+          .slice(0, 5)
+          .map((el) => el.tagName + "." + el.className),
+      };
+    });
+    console.log("Footer geometry", size, geometry);
+    expect(geometry.extra).toBeLessThanOrEqual(2);
+  });
+
+test("refreshes a route's priority without a reload and ticks deadlines without provider requests", async ({
+  page,
+}) => {
+  let polls = 0,
+    external = 0;
+  page.on("request", (r) => {
+    if (/coingecko\.com\/api\/v3/.test(r.url())) external++;
+  });
+  await page.clock.install();
+  await page.route("**/api/opportunities?**", async (route) => {
+    const at = new Date().toISOString(),
+      leg = {
+        asset: "poll",
+        volume:null,
+        mint,
+        coin: "token",
+        issuer: "fixture",
+        symbol: "TEST",
+        venue: "a",
+        name: "Fixture",
+        kind: "CEX",
+        quote: "USDC",
+        price: "100",
+        at,
+        observed: at,
+        interval: 60,
+      };
+    const routeTier = ++polls === 1 ? "WARM" : "HOT";
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            id: "poll",
+            name: "Polling fixture",
+            asset: "poll",
+            symbol: "TEST",
+            mode: "exchange",
+            low: leg,
+            high: { ...leg, venue: "b" },
+            routeTier,
+            assetTier: "HOT",
+            nextDueAt: new Date(Date.now() + 60000).toISOString(),
+            spread: "1",
+            since: at,
+            seen: at,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 25,
+      },
+    });
+  });
+  await page.goto("/");
+  const row = page.locator(".scannerTable tbody tr");
+  await expect(row).toHaveAttribute("data-tier", "WARM");
+  const before = await row.locator("time").textContent();
+  await page.clock.fastForward(3000);
+  await expect(row.locator("time")).not.toHaveText(before!);
+  expect(polls).toBe(1);
+  await page.clock.fastForward(16000);
+  await expect(row).toHaveAttribute("data-tier", "HOT");
+  expect(external).toBe(0);
 });

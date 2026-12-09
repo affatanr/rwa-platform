@@ -2,10 +2,12 @@
 import { useState, useRef, useEffect } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Venue, Mode } from "@/lib/model";
+import { IssuerOptions } from "./priority";
 export const defaults = {
   q: "",
   exclude: [] as string[],
   groups: [] as string[],
+  priority: "",
   issuer: "",
   quote: "",
   hideLow: false,
@@ -193,9 +195,29 @@ export function FilterPanel({
           />
           Hide low-volume routes
         </label>
+        <label className="field">
+          Priority
+          <select
+            value={f.priority}
+            onChange={(e) => change("priority", e.target.value)}
+          >
+            <option value="">All priorities</option>
+            {["HOT", "WARM", "COLD"].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          Issuer
+          <select
+            value={f.issuer}
+            onChange={(e) => change("issuer", e.target.value)}
+          >
+            <IssuerOptions />
+          </select>
+        </label>
         {(
           [
-            ["issuer", "Issuer ID"],
             ["minSpread", "Min. spread (%)"],
             ["minVolume", "Min. volume ($)"],
             ["minDepth", "Min. depth ($)"],
@@ -206,7 +228,7 @@ export function FilterPanel({
           <label className="field" key={key}>
             {label}
             <input
-              type={key === "issuer" ? "text" : "number"}
+              type="number"
               min="0"
               step="any"
               value={f[key]}

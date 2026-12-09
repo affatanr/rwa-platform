@@ -45,7 +45,14 @@ async function main() {
       }
       const output =
         action === "activity"
-          ? await db`select asset,at,data from rwabit.tier_activity order by id desc limit 25`
+          ? await db.begin("read only", async (tx) => ({
+              assetTransitions:
+                await tx`select asset,at,data from rwabit.tier_activity order by id desc limit 25`,
+              routePriorities:
+                await tx`select at,data from rwabit.control where id='route-priorities'`,
+              backfill:
+                await tx`select at,data-'staged' as data from rwabit.control where id like 'dex-job:%' order by at desc limit 5`,
+            }))
           : await db.begin("read only", (tx) =>
               workerStatus(tx as unknown as typeof db),
             );

@@ -31,6 +31,11 @@ export type Asset = {
   };
 };
 export type Leg = {
+  pool?: string;
+  baseAlias?: string;
+  quoteAlias?: string;
+  liquidity?: string | null;
+  evidenceAt?: string;
   id: string;
   asset: string;
   mint: string;
@@ -58,6 +63,9 @@ export type Leg = {
   unit?: Token["unit"];
 };
 export type Pair = {
+  routeTier?: "HOT" | "WARM" | "COLD" | null;
+  assetTier?: string | null;
+  nextDueAt?: string | null;
   tier?: "HOT" | "WARM" | "COLD" | "ULTRA COLD" | "DORMANT" | null;
   id: string;
   asset: string;
@@ -77,12 +85,16 @@ export type Pair = {
   partial: boolean;
 };
 export type Point = {
+  lowTime?: number;
+  highTime?: number;
   time: number;
   low: number | null;
   high: number | null;
   spread: number | null;
 };
 export type AssetRow = Asset & {
+  assetTier?: string | null;
+  nextDueAt?: string | null;
   tokens: Token[];
   venues: number;
   spread: string | null;

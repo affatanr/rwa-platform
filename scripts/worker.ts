@@ -2,11 +2,14 @@ import { connect, identity } from "../src/db/client";
 import { coverageSchema } from "../src/db/readiness";
 import { Provider } from "../src/worker/budget";
 import { AssetScanError, operatorReason } from "../src/worker/errors";
-import { announceDiscovery } from "../src/worker/queue";
-import { cycle } from "../src/worker/pipeline";
+import { announceDiscovery, restoreClaims } from "../src/worker/queue";
+import { cycle, dexStep } from "../src/worker/pipeline";
 import { maintainWhileDisabled } from "./maintenance-worker";
+const oneDexStep = process.argv.includes("--dex-step");
 const smoke = process.argv.includes("--smoke");
 async function main() {
+  if (oneDexStep && (smoke || process.env.INGEST_ENABLED !== "true"))
+    throw Error("DEX step requires enabled ingestion");
   if (!smoke && process.env.INGEST_ENABLED !== "true") {
     console.log("Ingestion disabled. Running database maintenance only.");
     const controller = new AbortController();
@@ -39,15 +42,25 @@ async function main() {
         console.log("Worker already active");
         return;
       }
+      await restoreClaims(db);
       await announceDiscovery(db);
       const p = new Provider(db, smoke, r.pid);
       let scans = 0,
         failures = 0;
       try {
+        if (oneDexStep) {
+          const advanced = await dexStep(db, p);
+          console.log(
+            advanced
+              ? "DEX backfill advanced one page or batch."
+              : "No eligible DEX work due.",
+          );
+          return;
+        }
         do {
           try {
             const oldAttempts = p.attempts;
-            const ran = await cycle(db, p);
+            const ran = await cycle(db, p, !smoke);
             if (smoke && !ran && oldAttempts === p.attempts) break;
             if (ran) scans++;
             failures = 0;

@@ -1,3 +1,4 @@
+import { proof } from "./pool-fixture";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   listing,
@@ -81,8 +82,8 @@ it("matches listing identity and share class, excluding private, expired and unk
 it("requires independently identified quote, base orientation, exact DEX mint and distinct venue family", () => {
   expect(quoteIdentity("CEX", "USDT", "usd-coin")).toBeNull();
   expect(quoteIdentity("CEX", "USDT", null)).toBeNull();
-  expect(quoteIdentity("CEX", "USD", null, "unknown")).toBeNull();
-  expect(quoteIdentity("DEX", mint, "wrapped-solana")?.id).toBe("solana");
+  expect(quoteIdentity("CEX", "USD", null)).toBeNull();
+  expect(quoteIdentity("DEX", mint, "wrapped-solana")).toBeNull();
   expect(quoteIdentity("DEX", mint.toUpperCase(), "wrapped-solana")).toBeNull();
   expect(legs({ base: "USDT", target: "NVDAX" })).toEqual([]);
   expect(legs({ last: 0 })).toEqual([]);
@@ -107,6 +108,7 @@ it("requires independently identified quote, base orientation, exact DEX mint an
 });
 it("distinguishes known low market volume from unknown and from exactly $2,000", () => {
   expect(lowVolume(null, "2000")).toBe(false);
+  expect(lowVolume(undefined, null)).toBe(false);
   expect(lowVolume("NaN", "-1")).toBe(false);
   expect(lowVolume("1999.99", null)).toBe(true);
   expect(lowVolume("0", "900000")).toBe(true);
@@ -200,6 +202,10 @@ it.each([
       { v0: { kind: cheap }, v1: { kind: expensive } },
       time,
       120,
+      undefined,
+      [cheap, expensive].flatMap((k, i) =>
+        k === "DEX" ? [proof(asset.id, token, "v" + i, targetMint, time)] : [],
+      ),
     );
     const [route] = pairs(asset, accepted, false, now);
     expect([route.mode, route.low.kind, route.high.kind, route.spread]).toEqual(
@@ -243,4 +249,130 @@ it("fits recurring demand to measured capacity while keeping guaranteed discover
   expect(demand).toBeLessThanOrEqual((5.4 * 7) / 8);
   expect(limited.regularForecast).toBeLessThanOrEqual(plan.regularForecast);
   expect(fitCapacity(plan, 100, true)).toBe(plan);
+});
+
+it("requires one current authoritative pool for both provider aliases and invalidates a negative cache when evidence changes", async () => {
+  const { rawPool } = await import("./pool-fixture"),
+    { resolveAlias, poolProof } = await import("../src/worker/dex"),
+    { stableMints } = await import("../src/worker/quotes"),
+    { aliasCache } = await import("../src/worker/normalize");
+  const sample = {
+      ...token,
+      mint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+    },
+    quote = stableMints["usd-coin"].mint,
+    raw = rawPool(sample.mint, "dex", quote);
+  const pool = poolProof(raw, asset.id, sample, "test", now)!;
+  expect(
+    poolProof(raw, asset.id, sample, "fixture", now, [
+      {
+        id: "solana_" + sample.mint,
+        type: "token",
+        attributes: {
+          address: sample.mint,
+          coingecko_coin_id: "unrelated-token",
+        },
+      },
+    ]),
+  ).toBeNull();
+  const verify = (proofs: (typeof pool)[], at = now) =>
+    resolveAlias(
+      asset.id,
+      sample,
+      sample.mint.toUpperCase(),
+      quote.toUpperCase(),
+      "usd-coin",
+      "dex",
+      proofs,
+      at,
+    );
+  expect(verify([pool])).toMatchObject({
+    base: sample.mint,
+    quote,
+    priceBasis: "pool-implied",
+  });
+  for (const changed of [
+    { asset: "another" },
+    { issuer: "another" },
+    { coin: "another" },
+    { dex: "other" },
+    { quoteId: "tether" },
+  ])
+    expect(verify([{ ...pool, ...changed }])).toBeNull();
+  expect(verify([pool, { ...pool, pool: mint }])).toBeNull();
+  expect(verify([pool], now + 7 * 86400000)).toBeNull();
+  expect(
+    poolProof(
+      { ...raw, id: "eth_" + raw.attributes.address },
+      asset.id,
+      sample,
+      "test",
+      now,
+    ),
+  ).toBeNull();
+  expect(
+    poolProof(rawPool(sample.mint, "dex", mint), asset.id, sample, "test", now),
+  ).toBeNull();
+  const cache = aliasCache([], [sample]);
+  const ticker = {
+    ...rawTicker(),
+    coin_id: sample.id,
+    base: sample.mint.toUpperCase(),
+    target: quote.toUpperCase(),
+    target_coin_id: "usd-coin",
+    market: { identifier: "dex", name: "Fixture" },
+  };
+  function rawTicker() {
+    return {
+      last: 100,
+      last_traded_at: time,
+      converted_last: { usd: 100 },
+      is_stale: false,
+      is_anomaly: false,
+    };
+  }
+  expect(
+    legsOf(
+      [ticker],
+      asset.id,
+      [sample],
+      { dex: { kind: "DEX" } },
+      time,
+      60,
+      undefined,
+      [],
+      cache,
+    ),
+  ).toHaveLength(0);
+  expect(Object.values(cache.decisions)[0].reason).toBe("no verified pool");
+  const updated = aliasCache([pool], [sample], cache);
+  expect(
+    legsOf(
+      [ticker],
+      asset.id,
+      [sample],
+      { dex: { kind: "DEX" } },
+      time,
+      60,
+      undefined,
+      [pool],
+      updated,
+    )[0],
+  ).toMatchObject({
+    mint: sample.mint,
+    nativePrice: "100",
+    up: null,
+    pool: pool.pool,
+    baseAlias: ticker.base,
+    quoteAlias: ticker.target,
+  });
+  expect(Object.values(updated.decisions)[0].reason).toBe("verified");
+});
+it("uses the verified account rate, an optional lower cap and progressive recovery", async () => {
+  const { workingRate } = await import("../src/worker/budget");
+  expect(workingRate(500)).toBe(450);
+  expect(workingRate(500, 120)).toBe(120);
+  expect(workingRate(500, 500, 0)).toBe(112);
+  expect(workingRate(500, 500, 0.5)).toBe(225);
+  expect(() => workingRate(0)).toThrow();
 });

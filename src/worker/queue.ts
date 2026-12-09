@@ -2,15 +2,16 @@ import type { Sql } from "postgres";
 
 export const inspected = (db: Sql) =>
   db`(coalesce(schedule?'firstInspected',false) or coalesce(schedule?'markets',false) or (mapped is not null and tokens='[]'))`;
+// Only call after acquiring the single-worker session lock.
+export async function restoreClaims(db: Sql) {
+  await db`update rwabit.asset set due=least(due,(schedule->>'claimedDue')::timestamptz),schedule=schedule-'claimedDue' where schedule?'claimedDue'`;
+}
 export async function claimDue(db: Sql) {
-  // Six priority starts for every guaranteed background and first-inspection
-  // turn. Empty lanes lend their slot. The cursor survives worker restarts.
+  // Service debt bounds background starvation; within a lane pick the earliest deadline.
   return db.begin(async (tx) => {
-    const [position] =
-      await tx`select data from rwabit.control where id='queue-cursor'`;
-    const cursor = Number(position?.data ?? 0) % 8;
-    const turn =
-      cursor === 3 ? "discovery" : cursor === 7 ? "background" : "priority";
+    const [state] =
+      await tx`select data from rwabit.control where id='queue-service'`;
+    const served = state?.data ?? {};
     const [job] = await tx`with candidates as (
       select id,due,case when coalesce(schedule->>'retry','')='venue' then 'priority'
       when not ${inspected(tx as unknown as Sql)} then 'discovery'
@@ -18,10 +19,13 @@ export async function claimDue(db: Sql) {
       from rwabit.asset where due<=now() and (data->'listing'->>'expires')::timestamptz>now()
     ), chosen as (
       select a.id,c.due scheduled,c.lane from candidates c join rwabit.asset a on a.id=c.id
-      order by case when c.lane=${turn} then 0 when c.lane='priority' then 1 when c.lane='background' then 2 else 3 end,c.due,a.id limit 1 for update of a skip locked
-    ) update rwabit.asset a set due=now()+interval '2 minutes' from chosen c where c.id=a.id returning a.*,c.scheduled,c.lane`;
+      where c.lane='priority' or coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0)<${Date.now() - 60000}
+       or not exists(select 1 from rwabit.eligible_asset p where p.tier<=1 and p.due>now() and p.due<=now()+interval '5 seconds')
+      order by case when coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0)<${Date.now() - 60000} then 0 when c.lane='priority' then 1 else 2 end,
+      case when coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0)<${Date.now() - 60000} then coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0) else 0 end,c.due,a.id limit 1 for update of a skip locked
+    ) update rwabit.asset a set schedule=coalesce(a.schedule,'{}')||jsonb_build_object('claimedDue',c.scheduled),due=now()+interval '2 minutes' from chosen c where c.id=a.id returning a.*,c.scheduled,c.lane`;
     if (job)
-      await tx`insert into rwabit.control(id,data) values('queue-cursor',to_jsonb(${(cursor + 1) % 8}::int)) on conflict(id) do update set data=excluded.data,at=now()`;
+      await tx`insert into rwabit.control(id,data) values('queue-service',${JSON.stringify({ ...served, [job.lane]: Date.now() })}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
     return job;
   });
 }

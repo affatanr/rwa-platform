@@ -65,3 +65,11 @@ See docs/LOCAL-TOOLING.md. Use the optional Supabase PostgreSQL skill and read-o
 ## Verified coverage and worker schedule
 
 Migration 0001 adds private tier transitions, billing-period accounting and security-invoker views that hide legacy or unverified records. The ingestion transaction persists the market observations and most recent successful ranking inputs. The worker rebalances during operation and stores effective intervals and due times. Operator status and activity are local CLI commands. See [coverage and calculations](ASSET-COVERAGE.md) for eligibility and quotas.
+
+## v0.2 worker and public reads
+
+One worker owns the session advisory lock. It restores interrupted claims, reconciles the ledger and considers due work in the discovery, priority and background lanes. The queue considers deadline proximity and elapsed time since each lane was served. A separately paced backfill turn uses remaining service capacity. All provider calls share the same limiter and persistent reservations.
+
+Existing PostgreSQL JSONB records hold the versioned tier plan, route seats, source counters, short-lived exchange packets, verified pools, backfill cursors and directory versions. The worker stages multi-page pool discovery before installing complete evidence. Public reads independently check current evidence, quote identity and both timestamps. Changing a route filter never changes the global ranks. The scanner polls every 15 seconds while visible, the catalog every 30 seconds, and venue and quote metadata every five minutes. A shared countdown clock runs locally. Normal server read caching is 12 seconds and the egress guard can extend it to two minutes.
+
+Nasdaq Trader supplies the listing evidence. The worker attempts an update after seven days, validates both files and atomically installs a matching version with refreshed stock evidence. Failed updates retry hourly. Valid individual evidence remains usable through its 14-day lifetime. The checked-in directory bootstraps a new database. Version 0.2 requires no schema migration. [Operating procedure](../README.md#first-approved-dex-backfill)

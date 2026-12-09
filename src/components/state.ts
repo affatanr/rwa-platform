@@ -45,11 +45,16 @@ export function useLocal<T>(key: string, initial: T): [T, (value: T) => void] {
 }
 export const pendingCoverage = "Awaiting verified market coverage";
 export function useRead<T>(path: string, enabled = true) {
+  const interval = /^(venues|quotes)$/.test(path)
+    ? 300000
+    : path.startsWith("assets")
+      ? 30000
+      : 15000;
   return useQuery<T & { coverage?: "pending" }>({
     queryKey: ["read", path],
     enabled,
-    staleTime: 15000,
-    refetchInterval: 30000,
+    staleTime: interval - 1000,
+    refetchInterval: interval,
     refetchIntervalInBackground: false,
     retry: false,
     queryFn: async ({ signal }) => {

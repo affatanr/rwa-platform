@@ -1,4 +1,8 @@
-# Offline coverage audit
+# Asset coverage
+
+Run `npm run audit:dex` to reproduce the v0.2 replay. Of 687 archived Solana registry ticker rows, 653 match an uppercase base using the row coin ID. Requiring the requested coin ID leaves 599 rows. Public listing and issuer-product eligibility leave 439 across 80 priority coin IDs. No archived pool response establishes an exact binding. After deduplicating families and enforcing spot CEX evidence, quote, trade age, skew and spread, the export permits 108 potential USDT CEX→CEX and 21 conditional USDC DEX→DEX comparisons. All other directions yielded zero. These observations span multiple collection times. The live backfill independently checks each mint.
+
+## Historical MVP replay
 
 The 3 December 2026 Demo export was analyzed locally. It spans several hours. All route and tier counts below describe retrospective observations. No market-data API calls or hosted writes were used for this audit.
 

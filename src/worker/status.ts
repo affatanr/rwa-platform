@@ -1,7 +1,9 @@
 import type { Sql } from "postgres";
 import { coverageCounters } from "./normalize";
 import { discovery } from "./queue";
-import { tiers } from "./schedule";
+import { workingRate } from "./budget";
+import { currentRoute, currentDexLeg } from "../db/route-policy";
+import { targets, tiers } from "./schedule";
 
 type Bucket = { at: Date; data: Record<string, number> };
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -52,7 +54,7 @@ export async function workerStatus(db: Sql) {
     range = 15;
   const state = await discovery(db);
   const control =
-    await db`select id,at,data from rwabit.control where id in ('tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance')`;
+    await db`select id,at,data from rwabit.control where id in ('tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed')`;
   const entry = (id: string) => control.find((r) => r.id === id);
   const plan = entry("tier-plan")?.data;
   const queue =
@@ -80,7 +82,7 @@ export async function workerStatus(db: Sql) {
   const [active] =
     await db`select count(*)::int successes,min(at) first,max(at) last from rwabit.scan where not partial and at>(select max(at) from rwabit.scan)-interval '15 minutes'`;
   const [q] =
-    await db`select period,used,ceiling,attempts,service,attempts-service regular_attempts,used-attempts reconciled_or_opening,checked from rwabit.quota order by period desc limit 1`;
+    await db`select period,rate,used,ceiling,attempts,service,attempts-service regular_attempts,used-attempts reconciled_or_opening,checked from rwabit.quota order by period desc limit 1`;
   const [leader] =
     await db`select exists(select 1 from pg_locks where locktype='advisory' and classid=0 and objid=7340023 and objsubid=1 and granted and database=(select oid from pg_database where datname=current_database())) active`;
   const activity =
@@ -110,8 +112,65 @@ export async function workerStatus(db: Sql) {
     latest &&
     +new Date(latest.at) > now - 120000;
   const successRate = round(scans.recent_success / range);
+  const [backfill] =
+    await db`with m as (select a.id,t,count(*) over(partition by upper(t->>'mint')) owners from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens)t)
+  select count(*)::int mappings,count(*) filter(where owners>1)::int ambiguous,count(*) filter(where owners=1 and c.data->>'complete'='true')::int completed,
+  count(*) filter(where owners=1 and coalesce(c.data->>'complete','false')<>'true')::int pending,count(*) filter(where c.data->>'reason'='pool discovery deferred')::int retry
+  from m left join rwabit.control c on c.id=concat('dex-job:',m.id,':',t->>'id',':',t->>'issuer',':',t->>'mint')`;
+  const [pools] =
+    await db`select count(*)::int verified_pools from rwabit.control where id like 'dex-pool:%' and (data->>'verified')::bigint>extract(epoch from now()-interval '7 days')*1000`;
+  const aliases =
+    await db`select v->>'reason' reason,count(*)::int cached_decisions from rwabit.eligible_asset a cross join lateral jsonb_each(a.schedule->'aliases'->'decisions') m(k,v) where (v->>'expires')::bigint>extract(epoch from now())*1000 group by 1`;
+  const markets =
+    await db`select data->>'kind' kind,count(*)::int unique_markets,count(distinct venue)::int unique_venues from rwabit.eligible_market where venue<>'ondo_global_markets' and data->>'quoteId' in ('usd-coin','tether') and ${currentDexLeg(db, db`data`)} group by 1`;
+  const routes =
+    await db`select data->'low'->>'kind' lower_kind,data->'high'->>'kind' higher_kind,coalesce((select c.data->>r.id from rwabit.control c where id='route-priorities'),'COLD') priority,count(*)::int current_routes,count(distinct asset)::int unique_assets from rwabit.eligible_route r where ${currentRoute(db)} and data->'low'->>'venue'<>'ondo_global_markets' and data->'high'->>'venue'<>'ondo_global_markets' group by 1,2,3`;
+  const [endpoints] = q
+    ? await db`select data from rwabit.control where id=${"endpoints:" + q.period}`
+    : [];
+  const [unbilled] = q
+    ? await db`select data from rwabit.control where id=${"unbilled:" + q.period}`
+    : [];
+  const [batchUse] =
+    await db`select count(*)::int shared_scans,coalesce(sum(pages),0)::int charged_batch_pages from rwabit.scan where outcome='shared CEX' and at>now()-interval '7 days'`;
   return {
     asOf: new Date(now),
+    mode: state.pending
+      ? "Bootstrap"
+      : backfill.pending
+        ? "DEX Backfill"
+        : "Steady-state",
+    dexBackfill: {
+      ...backfill,
+      ...pools,
+      firstCompletedAt: entry("dex-backfill-completed")?.at ?? null,
+      aliases,
+      lastPoolBatch: entry("dex-last-batch")?.data ?? null,
+    },
+    coverage: { markets, routes },
+    listingDirectory: entry("listing-refresh")?.data ?? null,
+    sources: {
+      periodAttempts: endpoints?.data ?? {},
+      lastExchangeBatch: entry("cex-last-batch")?.data ?? null,
+      ...batchUse,
+    },
+    rate: {
+      confirmed: q?.rate ?? null,
+      working: q?.rate
+        ? Number(entry("backoff")?.data) > now
+          ? 0
+          : workingRate(
+              q.rate,
+              undefined,
+              entry("backoff")
+                ? Math.max(
+                    0.25,
+                    (now - Number(entry("backoff")!.data)) / 300000,
+                  )
+                : 1,
+            )
+        : null,
+    },
     workerLeaseHeld: leader.active,
     ingestionFlag: process.env.INGEST_ENABLED === "true",
     initialDiscovery: {
@@ -135,6 +194,7 @@ export async function workerStatus(db: Sql) {
         due: 0,
         overdue_by_full_interval: 0,
         ...queue.find((r) => r.tier === t),
+        targetIntervalSeconds: targets[t] || null,
         effectiveIntervalSeconds: plan?.intervals?.[t] ?? null,
       })),
     },
@@ -167,7 +227,15 @@ export async function workerStatus(db: Sql) {
       ]),
     ),
     pagination: scans,
-    credits: q ?? null,
+    credits: q
+      ? {
+          ...q,
+          serviceAccounted: q.service - (unbilled?.data.service ?? 0),
+          regularAccounted: q.regular_attempts - (unbilled?.data.regular ?? 0),
+          confirmedUnbilled: unbilled?.data ?? {},
+        }
+      : null,
+    scheduleVersion: plan?.version ?? (plan ? 1 : null),
     plan,
     activity,
     accounting,

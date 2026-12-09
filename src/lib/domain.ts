@@ -29,7 +29,24 @@ export function pairs(
   now = Date.now(),
   minimum = 0.25,
 ): Pair[] {
-  const good = legs.filter((l) => usable(l, now));
+  const families = new Map<string, Leg>();
+  for (const leg of legs.filter(
+    (l) =>
+      usable(l, now) && (l.quoteId === "usd-coin" || l.quoteId === "tether"),
+  )) {
+    const k = JSON.stringify([
+      leg.asset,
+      leg.coin,
+      leg.mint,
+      leg.issuer,
+      leg.quoteId,
+      leg.family,
+    ]);
+    const old = families.get(k);
+    if (!old || leg.at > old.at || (leg.at === old.at && leg.id < old.id))
+      families.set(k, leg);
+  }
+  const good = [...families.values()];
   const results: Pair[] = [];
   for (let i = 0; i < good.length; i++)
     for (const b of good.slice(i + 1)) {

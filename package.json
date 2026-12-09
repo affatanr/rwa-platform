@@ -1,6 +1,6 @@
 {
   "name": "rwabit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "engines": {
     "node": ">=24.23.0 <25",
@@ -22,7 +22,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=.env scripts/db.ts migrate",
     "db:maintenance": "tsx --env-file-if-exists=.env scripts/db.ts maintenance",
-    "dev:all": "concurrently -k \"npm run dev\" \"npm run worker\""
+    "dev:all": "concurrently -k \"npm run dev\" \"npm run worker\"",
+    "audit:dex": "tsx scripts/audit-dex.ts"
   },
   "dependencies": {
     "@solana/addresses": "^6",
