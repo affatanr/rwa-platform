@@ -1,7 +1,10 @@
 import postgres from "postgres";
 import { readFileSync } from "node:fs";
 let connection: ReturnType<typeof postgres> | undefined;
-export function connect(url = process.env.DATABASE_URL) {
+export function connect(
+  url = process.env.DATABASE_URL,
+  onStatement?: () => void,
+) {
   if (!url) throw Error("Database configuration missing");
   return postgres(url, {
     ssl: {
@@ -16,6 +19,7 @@ export function connect(url = process.env.DATABASE_URL) {
     idle_timeout: 15,
     connect_timeout: 8,
     onnotice: () => {},
+    ...(onStatement ? { debug: onStatement } : {}),
     connection: { application_name: "rwabit", statement_timeout: 15000 },
   });
 }

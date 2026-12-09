@@ -17,6 +17,8 @@ Use `$rwabit-build` for implementation, `$rwabit-market-data` for data/financial
 
 For v0.2, use `rwabit-worker-scheduler` for global route seats, deduplicated stock scans, deadlines and queue fairness. Use `rwabit-api-budget` for rate windows, period accounting, reconciliation and batch cost. Use `rwabit-dex-coverage` for exact pool/mint evidence, aliases, supported quotes and backfill. Use `rwabit-operations` for read-only status, local startup and approved worker steps. Keep project skills under the existing local ignore policy. The operating procedure is in README.md and measured release evidence is in docs/V0.2-PROGRESS.md.
 
+For v0.2.1 batch-first changes, use `rwabit-api-budget` for endpoint cost and reservations, `rwabit-dex-coverage` for discovery and proof persistence, `rwabit-worker-scheduler` for deadlines and capacity, `rwabit-market-data` for route correctness, and `rwabit-ui` for Scanner controls. Delegate only disjoint tasks to configured local subagents, then integrate and verify combined behavior in the main agent. Record progress and measured results in docs/V0.2.1-PROGRESS.md.
+
 ## Delegation
 
 Handle trivial work directly. When delegation saves effort, give each agent one question or deliverable, the necessary paths and prior findings, and a clear stopping point. Prefer a fresh, narrow context. Keep at most three subagents active and assign each writable file to one owner at a time. Only the main agent delegates.

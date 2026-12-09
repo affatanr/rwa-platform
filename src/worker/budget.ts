@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Sql } from "postgres";
 import { storageMode } from "../db/maintenance";
@@ -38,7 +39,17 @@ export function workingRate(
 }
 export function endpointName(path: string) {
   if (path === "/key") return "key";
+  if (path.includes("/onchain/pools/megafilter")) return "poolFilter";
+  if (
+    path.includes("/onchain/") &&
+    path.includes("/tokens/") &&
+    path.includes("/trades")
+  )
+    return "dexTokenTrades";
   if (path.includes("/pools/multi/")) return "poolBatch";
+  if (path.includes("/categories/") && path.includes("/pools?"))
+    return "poolCategory";
+  if (path.includes("/tokens/multi/")) return "tokenBatch";
   if (path.includes("/pools?")) return "poolDiscovery";
   if (path.includes("/market_chart")) return "chart";
   if (path.includes("/tickers?"))
@@ -49,6 +60,15 @@ export function endpointName(path: string) {
         : "rwaTickers";
   return "metadata";
 }
+export function capabilityScope() {
+  const key = process.env.COINGECKO_PRO_API_KEY;
+  if (!key) return "";
+  return createHash("sha256")
+    .update(billingPeriod().key)
+    .update(":")
+    .update(key)
+    .digest("hex");
+}
 export class Provider {
   attempts = 0;
   blocked = false;
@@ -56,6 +76,7 @@ export class Provider {
     private db: Sql,
     private smoke = false,
     private leaderPid?: number,
+    private maxAttempts = Infinity,
   ) {}
   async verifyLease(tx: Pick<Sql, "unsafe">) {
     if (this.leaderPid === undefined) return;
@@ -69,6 +90,8 @@ export class Provider {
     }
   }
   async get(path: string) {
+    if (this.attempts >= this.maxAttempts)
+      throw Error("Bounded verification request limit");
     if (
       this.blocked ||
       !process.env.COINGECKO_PRO_API_KEY ||
@@ -153,9 +176,16 @@ export class Provider {
         throw Error("Rate window full");
       const endpoint = endpointName(path);
       if (
-        ["poolBatch", "poolDiscovery", "coinTickers", "chart"].includes(
-          endpoint,
-        )
+        [
+          "poolBatch",
+          "poolCategory",
+          "poolFilter",
+          "tokenBatch",
+          "poolDiscovery",
+          "dexTokenTrades",
+          "coinTickers",
+          "chart",
+        ].includes(endpoint)
       ) {
         const [plan] =
           await tx`select data from rwabit.control where id='tier-plan'`;
@@ -243,13 +273,11 @@ export class Provider {
         .parse(body);
       if (q.current_remaining_monthly_calls > q.monthly_call_credit)
         throw Error("Untrusted provider quota");
-      const multiLimit =
-        q.plan &&
-        ["analyst", "pro", "enterprise"].includes(
-          q.plan.trim().toLowerCase(),
-        )
-          ? 50
-          : 1;
+      const multiLimit = /^(analyst|pro|enterprise)( plan)?$/i.test(
+        q.plan?.trim() ?? "",
+      )
+        ? 50
+        : 1;
       await this
         .db`insert into rwabit.control(id,data) values('pool-batch-entitlement',jsonb_build_object('limit',${multiLimit}::int,'period',${month}::text)) on conflict(id) do update set data=excluded.data,at=now()`;
       await this

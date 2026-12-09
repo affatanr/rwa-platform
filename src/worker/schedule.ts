@@ -119,34 +119,56 @@ export function forecast(
       ((serviceUsed * seconds) / Math.max(86400, length - seconds)) * 1.1,
     ),
   );
-  const regular = Math.max(0, Math.floor((remaining - overhead) * 0.97));
-  const demand = counts.map((n, i) => n * Math.max(0.25, costs[i]) * seconds);
-  const fixed =
-    demand[0] / 60 + demand[1] / 120 + demand[3] / 21600 + demand[4] / 1209600;
-  // Preserve some progression through every non-empty tier under pressure.
-  const factor = Math.max(
+  const allocation = Math.max(0, Math.floor((remaining - overhead) * 0.97));
+  const demand = counts.map((n, i) => n * costs[i] * seconds);
+  const fixedBackgroundForecast =
+    demand[3] / targets[3] + demand[4] / targets[4];
+  const priorityForecast = demand[0] / targets[0] + demand[1] / targets[1];
+  const targetRegularForecast = Math.ceil(
+    fixedBackgroundForecast + priorityForecast,
+  );
+  const overloadReasons: string[] = [];
+  // Six-hour and fourteen-day work retain their target cadence. A physically
+  // unfundable fixed workload requires admission control at the cycle gate.
+  const regular = fixedBackgroundForecast >= allocation ? 0 : allocation;
+  if (!allocation) overloadReasons.push("Regular allocation exhausted");
+  else if (!regular)
+    overloadReasons.push(
+      "Fixed background targets exceed remaining regular allocation",
+    );
+  const priorityBudget = Math.max(0, regular - fixedBackgroundForecast);
+  const priorityFactor = Math.max(
     1,
-    fixed / Math.max(1, regular * (counts[2] ? 0.92 : 1)),
+    priorityForecast / Math.max(1, priorityBudget * (counts[2] ? 0.95 : 1)),
     pressure ? 2 : 1,
   );
-  const availableCold = regular - fixed / factor;
-  const cold = Math.ceil(
-    Math.max(121 * factor, demand[2] / Math.max(1, availableCold)),
-  );
-  const intervals = [
-    Math.ceil(60 * factor),
-    Math.ceil(120 * factor),
-    cold,
-    Math.max(Math.ceil(21600 * factor), cold + 1),
+  if (priorityFactor > 1)
+    overloadReasons.push(
+      pressure
+        ? "Storage pressure limits priority cadence"
+        : "Priority targets exceed remaining budget",
+    );
+  const availableCold = Math.max(
     0,
+    priorityBudget - priorityForecast / priorityFactor,
+  );
+  // Ticker snapshots update about once per minute. Faster COLD polling cannot
+  // yield additional provider observations even with spare batch capacity.
+  const cold = Math.ceil(Math.max(60, demand[2] / Math.max(1, availableCold)));
+  const intervals = [
+    Math.ceil(targets[0] * priorityFactor),
+    Math.ceil(targets[1] * priorityFactor),
+    cold,
+    targets[3],
+    targets[4],
   ];
-  intervals[4] = Math.max(Math.ceil(1209600 * factor), intervals[3] + 1);
   const regularForecast = regular
-    ? Math.ceil(demand.reduce((a, n, i) => a + n / intervals[i], 0))
+    ? Math.ceil(demand.reduce((sum, n, i) => sum + n / intervals[i], 0))
     : 0;
   return {
     counts,
     costs,
+    targets: [...targets],
     intervals,
     coldSeconds: counts[2] && regular ? cold : null,
     seconds,
@@ -156,42 +178,57 @@ export function forecast(
     overhead,
     regular,
     regularForecast,
+    targetRegularForecast,
+    fixedBackgroundForecast: Math.ceil(fixedBackgroundForecast),
     forecastTotal: used + regularForecast + overhead,
-    reason: !regular
-      ? "Regular allocation exhausted"
-      : factor > 1
-        ? "Cadence reduced for budget or storage pressure"
-        : "Within allocation",
+    overloadReasons,
+    reason: overloadReasons.join("; ") || "Within allocation",
   };
 }
 
-// A serial worker also has a wall-clock limit. Only lengthen the quota plan
-// when sustained, measured busy minutes cannot serve its recurring demand.
+// Processing capacity excludes idle and downtime. Reserve fixed background and
+// discovery capacity before fitting priority work and the residual COLD queue.
 export function fitCapacity(
   plan: ReturnType<typeof forecast>,
   jobsPerMinute: number,
   discovering: boolean,
+  serviceProcessingFraction = 0,
 ) {
   if (!Number.isFinite(jobsPerMinute) || jobsPerMinute <= 0 || !plan.regular)
     return plan;
-  const serviceSlot = Math.min(1, jobsPerMinute / 3);
-  const capacity = jobsPerMinute - (discovering ? serviceSlot : 0),
-    demand = plan.counts.map((n, i) => (n * 60) / plan.intervals[i]);
-  const priority = demand[0] + demand[1],
-    background = demand.slice(2).reduce((a, b) => a + b, 0);
-  const priorityCapacity =
-    capacity - (background ? Math.min(background, serviceSlot) : 0);
-  const priorityFactor = Math.max(1, priority / priorityCapacity);
-  const backgroundFactor = Math.max(
+  const measuredServiceShare = Number.isFinite(serviceProcessingFraction)
+    ? Math.min(1, Math.max(0, serviceProcessingFraction))
+    : 0;
+  const serviceSlot = Math.max(
+    discovering ? Math.min(1, jobsPerMinute / 3) : 0,
+    jobsPerMinute * measuredServiceShare,
+  );
+  const capacity = jobsPerMinute - serviceSlot;
+  const fixed =
+    (plan.counts[3] * 60) / targets[3] + (plan.counts[4] * 60) / targets[4];
+  const priority =
+    (plan.counts[0] * 60) / plan.intervals[0] +
+    (plan.counts[1] * 60) / plan.intervals[1];
+  const available = Math.max(0, capacity - fixed);
+  const coldShare = plan.counts[2] ? Math.min(0.25, available * 0.05) : 0;
+  const priorityFactor = Math.max(
     1,
-    background / Math.max(serviceSlot, capacity - priority / priorityFactor),
+    priority / Math.max(0.001, available - coldShare),
   );
-  if (priorityFactor === 1 && backgroundFactor === 1) return plan;
-  const intervals = plan.intervals.map((s, i) =>
-    Math.ceil(s * (i < 2 ? priorityFactor : backgroundFactor)),
+  const coldCapacity = Math.max(0.001, available - priority / priorityFactor);
+  const cold = Math.max(
+    plan.intervals[2],
+    Math.ceil((plan.counts[2] * 60) / coldCapacity),
   );
-  for (let i = 1; i < intervals.length; i++)
-    intervals[i] = Math.max(intervals[i], intervals[i - 1] + 1);
+  if (priorityFactor === 1 && cold === plan.intervals[2] && fixed < capacity)
+    return plan;
+  const intervals = [
+    Math.ceil(plan.intervals[0] * priorityFactor),
+    Math.ceil(plan.intervals[1] * priorityFactor),
+    cold,
+    targets[3],
+    targets[4],
+  ];
   const regularForecast = Math.ceil(
     plan.counts.reduce(
       (n, count, i) =>
@@ -199,13 +236,23 @@ export function fitCapacity(
       0,
     ),
   );
+  const overloadReasons = [
+    ...plan.overloadReasons,
+    fixed >= capacity
+      ? "Fixed background targets exceed measured worker capacity"
+      : "Recurring demand exceeds measured worker capacity",
+  ];
   return {
     ...plan,
     intervals,
     coldSeconds: plan.counts[2] ? intervals[2] : null,
     regularForecast,
     forecastTotal: plan.used + plan.overhead + regularForecast,
-    reason: "Cadence reduced for measured worker capacity",
+    overloadReasons,
+    reason: overloadReasons.join("; "),
     measuredBusyJobsPerMinute: jobsPerMinute,
+    reservedDiscoveryJobsPerMinute: serviceSlot,
+    fixedBackgroundJobsPerMinute: fixed,
+    capacityOverload: fixed >= capacity,
   };
 }

@@ -4,7 +4,9 @@ export const inspected = (db: Sql) =>
   db`(coalesce(schedule?'firstInspected',false) or coalesce(schedule?'markets',false) or (mapped is not null and tokens='[]'))`;
 // Only call after acquiring the single-worker session lock.
 export async function restoreClaims(db: Sql) {
-  await db`update rwabit.asset set due=least(due,(schedule->>'claimedDue')::timestamptz),schedule=schedule-'claimedDue' where schedule?'claimedDue'`;
+  const restored =
+    await db`update rwabit.asset set due=least(due,(schedule->>'claimedDue')::timestamptz),schedule=schedule-'claimedDue' where schedule?'claimedDue' returning id`;
+  return restored.length;
 }
 export async function claimDue(db: Sql) {
   // Service debt bounds background starvation; within a lane pick the earliest deadline.

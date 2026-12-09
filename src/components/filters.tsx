@@ -1,7 +1,7 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { Venue, Mode } from "@/lib/model";
+import type { Venue } from "@/lib/model";
 import { IssuerOptions } from "./priority";
 export const defaults = {
   q: "",
@@ -53,125 +53,136 @@ export function FilterPanel({
   set,
   quotes,
   venues,
-  mode,
 }: {
   f: Filters;
   set: (v: Filters) => void;
   venues: Venue[];
   quotes: { id: string; symbol: string }[];
-  mode: Mode;
 }) {
   const [search, query] = useState(""),
-    [expanded, expand] = useState<string[]>(["CEX", "DEX"]);
+    [expanded, expand] = useState<string[]>([]);
   const change = (k: keyof Filters, v: string | boolean | string[]) =>
     set({ ...f, [k]: v });
   return (
-    <>
-      <div className="formTitle">
-        Trading venues
-        <button
-          className="textBtn"
-          onClick={() => set({ ...f, exclude: [], groups: [] })}
-        >
-          Select all
-        </button>
-      </div>
-      <input
-        aria-label="Search venues"
-        placeholder="Search venues…"
-        value={search}
-        onChange={(e) => query(e.target.value)}
-      />
-      <div className="venueTree">
-        {(["CEX", "DEX"] as const).map((kind) => {
-          const children = venues.filter((v) => v.kind === kind),
-            disabled = f.groups.includes(kind);
-          const count = disabled
-            ? 0
-            : children.filter((v) => !f.exclude.includes(v.id)).length;
-          return (
-            <div key={kind}>
-              <div className="treeHead">
-                <button
-                  className="icon"
-                  aria-label={"Expand " + kind}
-                  aria-expanded={expanded.includes(kind)}
-                  onClick={() =>
-                    expand(
-                      expanded.includes(kind)
-                        ? expanded.filter((x) => x !== kind)
-                        : [...expanded, kind],
+    <div className="scannerFilters">
+      <details className="venueDisclosure">
+        <summary>
+          Trading venues{" "}
+          <small>
+            {
+              venues.filter(
+                (v) => !f.groups.includes(v.kind) && !f.exclude.includes(v.id),
+              ).length
+            }
+            /{venues.length} selected
+          </small>
+        </summary>
+        <div className="formTitle">
+          Trading venues
+          <button
+            className="textBtn"
+            onClick={() => set({ ...f, exclude: [], groups: [] })}
+          >
+            Select all
+          </button>
+        </div>
+        <input
+          aria-label="Search venues"
+          placeholder="Search venues…"
+          value={search}
+          onChange={(e) => query(e.target.value)}
+        />
+        <div className="venueTree">
+          {(["CEX", "DEX"] as const).map((kind) => {
+            const children = venues.filter((v) => v.kind === kind),
+              disabled = f.groups.includes(kind);
+            const count = disabled
+              ? 0
+              : children.filter((v) => !f.exclude.includes(v.id)).length;
+            return (
+              <div key={kind}>
+                <div className="treeHead">
+                  <button
+                    className="icon"
+                    aria-label={"Expand " + kind}
+                    aria-expanded={expanded.includes(kind)}
+                    onClick={() =>
+                      expand(
+                        expanded.includes(kind)
+                          ? expanded.filter((x) => x !== kind)
+                          : [...expanded, kind],
+                      )
+                    }
+                  >
+                    {expanded.includes(kind) ? (
+                      <ChevronDown size={14} />
+                    ) : (
+                      <ChevronRight size={14} />
+                    )}
+                  </button>
+                  <Check
+                    label={kind}
+                    checked={!disabled && count === children.length}
+                    partial={count > 0 && count < children.length}
+                    toggle={() => {
+                      const off = !disabled && count === children.length;
+                      set({
+                        ...f,
+                        groups: [
+                          ...f.groups.filter((x) => x !== kind),
+                          ...(off ? [kind] : []),
+                        ],
+                        exclude: f.exclude.filter(
+                          (x) => !children.some((v) => v.id === x),
+                        ),
+                      });
+                    }}
+                  />
+                  <small>
+                    {count}/{children.length}
+                  </small>
+                </div>
+                {expanded.includes(kind) &&
+                  children
+                    .filter((v) =>
+                      v.name.toLowerCase().includes(search.toLowerCase()),
                     )
-                  }
-                >
-                  {expanded.includes(kind) ? (
-                    <ChevronDown size={14} />
-                  ) : (
-                    <ChevronRight size={14} />
-                  )}
-                </button>
-                <Check
-                  label={kind}
-                  checked={!disabled && count === children.length}
-                  partial={count > 0 && count < children.length}
-                  toggle={() => {
-                    const off = !disabled && count === children.length;
-                    set({
-                      ...f,
-                      groups: [
-                        ...f.groups.filter((x) => x !== kind),
-                        ...(off ? [kind] : []),
-                      ],
-                      exclude: f.exclude.filter(
-                        (x) => !children.some((v) => v.id === x),
-                      ),
-                    });
-                  }}
-                />
-                <small>
-                  {count}/{children.length}
-                </small>
+                    .map((v) => (
+                      <label className="treeChild" key={v.id}>
+                        <input
+                          type="checkbox"
+                          checked={!disabled && !f.exclude.includes(v.id)}
+                          onChange={() => {
+                            if (disabled)
+                              set({
+                                ...f,
+                                groups: f.groups.filter((x) => x !== kind),
+                                exclude: [
+                                  ...new Set([
+                                    ...f.exclude,
+                                    ...children
+                                      .filter((x) => x.id !== v.id)
+                                      .map((x) => x.id),
+                                  ]),
+                                ].filter((x) => x !== v.id),
+                              });
+                            else
+                              change(
+                                "exclude",
+                                f.exclude.includes(v.id)
+                                  ? f.exclude.filter((x) => x !== v.id)
+                                  : [...f.exclude, v.id],
+                              );
+                          }}
+                        />
+                        {v.name}
+                      </label>
+                    ))}
               </div>
-              {expanded.includes(kind) &&
-                children
-                  .filter((v) =>
-                    v.name.toLowerCase().includes(search.toLowerCase()),
-                  )
-                  .map((v) => (
-                    <label className="treeChild" key={v.id}>
-                      <input
-                        type="checkbox"
-                        checked={!disabled && !f.exclude.includes(v.id)}
-                        onChange={() => {
-                          if (disabled)
-                            set({
-                              ...f,
-                              groups: f.groups.filter((x) => x !== kind),
-                              exclude: [
-                                ...new Set([
-                                  ...f.exclude,
-                                  ...children
-                                    .filter((x) => x.id !== v.id)
-                                    .map((x) => x.id),
-                                ]),
-                              ].filter((x) => x !== v.id),
-                            });
-                          else
-                            change(
-                              "exclude",
-                              f.exclude.includes(v.id)
-                                ? f.exclude.filter((x) => x !== v.id)
-                                : [...f.exclude, v.id],
-                            );
-                        }}
-                      />
-                      {v.name}
-                    </label>
-                  ))}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      </details>
       <div className="fields">
         <label className="field">
           Quote asset
@@ -247,43 +258,10 @@ export function FilterPanel({
             <option value="closed">Closed</option>
           </select>
         </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={f.watch}
-            onChange={(e) => change("watch", e.target.checked)}
-          />
-          Watchlist only
-        </label>
       </div>
-      {mode === "exchange" && (
-        <details>
-          <summary>Estimated net assumptions</summary>
-          <div className="fields">
-            {(
-              [
-                ["capital", "Capital ($)"],
-                ["cost", "Total costs (%)"],
-                ["fixed", "Fixed costs ($)"],
-              ] as const
-            ).map(([k, label]) => (
-              <label key={k} className="field">
-                {label}
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={f[k]}
-                  onChange={(e) => change(k, e.target.value)}
-                />
-              </label>
-            ))}
-          </div>
-        </details>
-      )}
       <button className="textBtn" onClick={() => set({ ...defaults })}>
         Reset filters
       </button>
-    </>
+    </div>
   );
 }

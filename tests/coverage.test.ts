@@ -376,3 +376,54 @@ it("uses the verified account rate, an optional lower cap and progressive recove
   expect(workingRate(500, 500, 0.5)).toBe(225);
   expect(() => workingRate(0)).toThrow();
 });
+
+it("uses exact pool links to resolve an ambiguous venue and verifies the quote from the pool", async () => {
+  const { poolProof } = await import("../src/worker/dex");
+  const { rawPool } = await import("./pool-fixture");
+  const quote = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+  const pool = "11111111111111111111111111111111";
+  const other = "SysvarRent111111111111111111111111111111111";
+  const proofs = [
+    poolProof(
+      rawPool(quote, "manifest", mint, pool),
+      asset.id,
+      token,
+      "fixture",
+      now,
+    )!,
+    poolProof(
+      rawPool(mint, "manifest", quote, other),
+      asset.id,
+      token,
+      "fixture",
+      now,
+    )!,
+  ];
+  const ticker = {
+    ...raw,
+    base: mint.toUpperCase(),
+    target: quote.toUpperCase(),
+    target_coin_id: null,
+    market: { identifier: "manifest", name: "Manifest" },
+  };
+  const registry = { manifest: { kind: "DEX" as const } };
+  expect(
+    legsOf([ticker], asset.id, [token], registry, time, 120, undefined, proofs),
+  ).toHaveLength(0);
+  const [verified] = legsOf(
+    [{ ...ticker, trade_url: "https://app.manifest.trade/market/" + pool }],
+    asset.id,
+    [token],
+    registry,
+    time,
+    120,
+    undefined,
+    proofs,
+  );
+  expect(verified).toMatchObject({
+    pool,
+    poolExplicit: true,
+    quoteId: "tether",
+    mint,
+  });
+});

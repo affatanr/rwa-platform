@@ -31,7 +31,9 @@ export type Asset = {
   };
 };
 export type Leg = {
+  source?: "onchain-trade";
   pool?: string;
+  poolExplicit?: boolean;
   baseAlias?: string;
   quoteAlias?: string;
   liquidity?: string | null;

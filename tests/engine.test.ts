@@ -4,6 +4,7 @@ import { pairs, usable } from "../src/lib/domain";
 import { estimate } from "../src/lib/money";
 import { alignHistory } from "../src/lib/history";
 import { best } from "../src/lib/portfolio";
+import { forecast, fitCapacity, targets } from "../src/worker/schedule";
 import { allowed } from "../src/worker/budget";
 import { storageMode } from "../src/db/maintenance";
 import { legsOf, tokensOf } from "../src/worker/normalize";
@@ -232,4 +233,85 @@ it("aligns neighboring bucket closes only once, records actual timestamps, and l
     pct: "-2.75",
   });
   expect(estimate("1", "0", "0", "0")).toBeNull();
+});
+
+it("reserves fixed tier cadences before spending the remaining budget on COLD", () => {
+  const run = (counts: number[], costs: number[], pressure = false) =>
+    forecast(counts, costs, 0, 500000, 0, 30 * 86400000, 0, 0, pressure);
+  const target = run([1, 1, 100, 200, 500], [1, 1, 1, 1, 1]);
+  expect(target.intervals.slice(0, 2)).toEqual([60, 120]);
+  expect(target.intervals.slice(3)).toEqual(targets.slice(3));
+  expect(target.overloadReasons).toEqual([]);
+  const expensive = run([1, 1, 100, 200, 500], [1, 1, 3, 1, 1]);
+  expect(expensive.coldSeconds).toBeGreaterThan(target.coldSeconds!);
+  const batched = run([1, 1, 100, 200, 500], [1, 1, 0.1, 1, 1]);
+  expect(batched.coldSeconds).toBeLessThan(target.coldSeconds!);
+  for (const overloaded of [
+    run([5, 15, 100, 200, 500], [1, 1, 1, 1, 1]),
+    run([1, 1, 100, 200, 500], [1, 1, 1, 1, 1], true),
+  ]) {
+    expect(overloaded.intervals.slice(3)).toEqual(targets.slice(3));
+    expect(overloaded.intervals[0]).toBeGreaterThan(60);
+    expect(overloaded.overloadReasons.length).toBeGreaterThan(0);
+    expect(overloaded.forecastTotal).toBeLessThanOrEqual(450000);
+  }
+});
+
+it("fits serial processing capacity without proportionally postponing fixed background work", () => {
+  const plan = forecast(
+    [5, 15, 90, 200, 500],
+    [0.1, 0.1, 0.1, 1, 1],
+    0,
+    500000,
+    0,
+    30 * 86400000,
+    0,
+    0,
+  );
+  const limited = fitCapacity(plan, 4, true);
+  expect(limited.intervals.slice(3)).toEqual([21600, 1209600]);
+  expect(limited.intervals[0]).toBeGreaterThan(plan.intervals[0]);
+  expect(limited.reason).toContain("measured worker capacity");
+  expect(
+    limited.counts.reduce(
+      (n, count, i) => n + (count * 60) / limited.intervals[i],
+      0,
+    ),
+  ).toBeLessThanOrEqual(3);
+  const impossible = fitCapacity(plan, 0.01, true);
+  expect(impossible.reason).toContain("Fixed background targets");
+  const unaffordable = forecast(
+    [0, 0, 0, 100000, 0],
+    [1, 1, 1, 1, 1],
+    0,
+    500000,
+    0,
+    30 * 86400000,
+    0,
+    0,
+  );
+  expect(unaffordable.regular).toBe(0);
+  expect(unaffordable.reason).toContain("Fixed background targets");
+  expect(unaffordable.intervals.slice(3)).toEqual([21600, 1209600]);
+});
+
+it("fits measured backfill processing share once while retaining fixed background targets", () => {
+  const plan = forecast(
+    [1, 1, 100, 20, 50],
+    [0.1, 0.1, 0.1, 1, 1],
+    0,
+    500000,
+    0,
+    30 * 86400000,
+    0,
+    0,
+  );
+  const limited = fitCapacity(plan, 10, true, 0.5);
+  expect(limited.intervals.slice(3)).toEqual([21600, 1209600]);
+  const demand = limited.counts.reduce(
+    (n, count, i) => n + (count * 60) / limited.intervals[i],
+    0,
+  );
+  expect(demand).toBeLessThanOrEqual(5);
+  expect(demand).toBeGreaterThan(4);
 });

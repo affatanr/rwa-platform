@@ -1,3 +1,5 @@
+import { refreshDexTrades, tickerPoolHints } from "./dex-market";
+import { cached } from "./control-cache";
 import { localHistoryMarket } from "../db/market-history";
 import { batchCoverage, sharedCex } from "./cex-batch";
 import { assetProofs, dexMaintenance } from "./dex";
@@ -26,37 +28,33 @@ import { pairs, usable } from "../lib/domain";
 import { storageHealth } from "../db/policy";
 import { observation, rebalance } from "./ranking";
 import { refreshDirectory } from "./directory";
-import { activeDirectory } from "./eligibility";
+import {
+  activeDirectory,
+  eligibleProduct,
+  supportedIssuers,
+} from "./eligibility";
 import { scheduledMaintenance } from "../db/maintenance";
 import type { Asset, Token, Leg } from "../lib/model";
 const tag = (v: unknown) => JSON.stringify(v);
 const day = 86400000;
-async function cached<T>(
-  db: Sql,
-  key: string,
-  ttl: number,
-  read: () => Promise<T>,
-): Promise<T> {
-  const [r] =
-    await db`select data::text as data,at from rwabit.control where id=${key}`;
-  if (r && Date.now() - new Date(r.at).getTime() < ttl)
-    return JSON.parse(r.data) as T;
-  const v = await read();
-  await db`insert into rwabit.control(id,data) values(${key},${tag(v)}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
-  return v;
-}
 async function catalog(db: Sql, p: Provider) {
   await cached(db, "catalog-listed-v2", day, async () => {
     const index = assetsOf(await p.get("/rwas/list"));
     if (!index.length) throw Error("Empty verified catalog");
     const catalog = new Map(index.map((asset) => [asset.id, asset]));
+    const seenPages = new Set<string>();
 
     for (let page = 1; page <= 100; page++) {
       const body = await p.get(
         "/rwas/markets?asset_type=stock&per_page=250&order=market_cap_desc&page=" +
-        page,
+          page,
       );
       const assets = assetsOf(body);
+      if (!Array.isArray(body) || body.length > 250)
+        throw Error("Incomplete catalog");
+      const signature = idFor(...body.map((r) => String(r.id)));
+      if (seenPages.has(signature)) throw Error("Incomplete catalog");
+      seenPages.add(signature);
       for (const a of assets) {
         const identity = catalog.get(a.id);
         if (
@@ -69,6 +67,11 @@ async function catalog(db: Sql, p: Provider) {
       if (page === 100) throw Error("Incomplete catalog");
     }
     await db.begin(async (tx) => {
+      await p.verifyLease(tx);
+      const [prior] =
+        await tx`select count(*)::int n from rwabit.asset where data?'listing'`;
+      if (prior.n > 50 && catalog.size < prior.n * 0.8)
+        throw Error("Incomplete catalog");
       const records = [...catalog.values()];
       if (records.length)
         await tx`insert into rwabit.asset(id,name,symbol,data,tier)
@@ -78,6 +81,67 @@ async function catalog(db: Sql, p: Provider) {
     });
     return catalog.size;
   });
+}
+type IssuerInventory = Record<string, Record<string, string>>;
+async function issuerDirectory(db: Sql, p: Provider) {
+  await cached(db, "issuer-directory-v1", day, async () => {
+    const list = z
+      .array(z.object({ id: z.string(), name: z.string() }))
+      .min(1)
+      .parse(await p.get("/rwas/issuers/list"));
+    const supported = list.filter((issuer) =>
+      supportedIssuers.includes(issuer.id),
+    );
+    if (
+      !supported.length ||
+      new Set(supported.map((i) => i.id)).size !== supported.length
+    )
+      throw Error("Incomplete issuer directory");
+    const inventory: IssuerInventory = Object.create(null);
+    for (const issuer of supported) {
+      const info = z
+        .object({
+          id: z.literal(issuer.id),
+          tokens: z.array(
+            z.object({
+              id: z.string(),
+              name: z.string(),
+              platforms: z.object({ solana: z.string().nullish() }).nullish(),
+            }),
+          ),
+        })
+        .parse(
+          await p.get(
+            "/rwas/issuers/" + encodeURIComponent(issuer.id) + "?tokens=true",
+          ),
+        );
+      const entries = info.tokens.filter(
+        (t) => t.platforms?.solana && eligibleProduct(issuer.id, t.id, t.name),
+      );
+      if (new Set(entries.map((t) => t.id)).size !== entries.length)
+        throw Error("Incomplete issuer directory");
+      inventory[issuer.id] = Object.fromEntries(
+        entries.map((t) => [t.id, t.platforms!.solana!]),
+      );
+    }
+    return inventory;
+  });
+}
+async function maintainCatalog(db: Sql, p: Provider, issuers: boolean) {
+  if (Date.parse(activeDirectory().asOf) + 14 * day <= Date.now()) return;
+  const [retry] =
+    await db`select 1 from rwabit.control where id='catalog-refresh-retry' and at>now()-interval '1 hour'`;
+  if (retry) return;
+  try {
+    await catalog(db, p);
+    if (issuers) await issuerDirectory(db, p);
+  } catch (error) {
+    const reason = safeReason(error);
+    if (p.blocked || reason === "Worker lease lost") throw error;
+    await db`insert into rwabit.control(id,data) values('catalog-refresh-retry',${tag({ reason })}::text::jsonb)
+      on conflict(id) do update set data=excluded.data,at=now()`;
+    console.info("Catalog refresh deferred", reason);
+  }
 }
 const dexSchema = z.object({
   links: z.object({ next: z.string().nullable() }),
@@ -152,8 +216,8 @@ async function registry(
           .parse(
             await p.get(
               "/exchanges/" +
-              encodeURIComponent(id) +
-              "?dex_pair_format=contract_address",
+                encodeURIComponent(id) +
+                "?dex_pair_format=contract_address",
             ),
           );
         const url = https(e.url);
@@ -206,7 +270,7 @@ export async function dexStep(db: Sql, p: Provider) {
   await reconcile(db, p);
   const plan = await rebalance(db);
   if (!plan.regular) throw Error("Service headroom exhausted");
-  return dexMaintenance(db, p);
+  return Boolean(await dexMaintenance(db, p));
 }
 export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
   const cycleAttempts = p.attempts;
@@ -219,21 +283,58 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
   await scheduledMaintenance(db, pressure === "normal" ? day : 600000);
   if (allowBackfill) await refreshDirectory(db);
   await reconcile(db, p);
-  if (Date.parse(activeDirectory().asOf) + 14 * day > Date.now())
-    await catalog(db, p);
+  const [priority] = allowBackfill
+    ? await db`select 1 from rwabit.eligible_asset where tier<=1 and due<=now()+interval '15 seconds' limit 1`
+    : [];
+  if (!priority) await maintainCatalog(db, p, allowBackfill);
   const plan = await rebalance(db);
   if (!plan.regular) return false;
   if (allowBackfill && !health.pauseHistory) {
-    const [room] =
-      await db`select not exists(select 1 from rwabit.eligible_asset where tier<=1 and due<=now()+interval '5 seconds') spare, (select at from rwabit.control where id='dex-turn') last`;
-    const age = room.last
-      ? Date.now() - new Date(room.last).getTime()
-      : Infinity;
-    if (age >= (room.spare ? 15000 : 90000)) {
-      await db`insert into rwabit.control(id,data) values('dex-turn','true') on conflict(id) do update set at=now()`;
+    const [room] = await db`select
+      not exists(select 1 from rwabit.eligible_asset where tier<=1 and due<=now()+interval '15 seconds') spare,
+      not exists(select 1 from rwabit.eligible_asset where due<=now()) idle,
+      (select at from rwabit.control where id='dex-last-batch') last_dex,
+      (select max(at) from rwabit.scan) last_scan`;
+    if (
+      room.spare &&
+      (room.idle || !room.last_dex || room.last_scan >= room.last_dex)
+    ) {
+      const backgroundStarted = Date.now(),
+        attempts = p.attempts;
       try {
-        if (await dexMaintenance(db, p)) return true;
+        const result = await dexMaintenance(db, p);
+        if (result) {
+          const requests = p.attempts - attempts;
+          const endpoint = {
+            category: "dexCategoryRequests",
+            tokens: "dexTokenBatchRequests",
+            pools: "dexPoolBatchRequests",
+            deep: "dexDeepRequests",
+          }[result.operation];
+          await recordMinute(db, {
+            dexJobs: 1,
+            dexMs: Date.now() - backgroundStarted,
+            dexCompleted: result.completed,
+            dexItems:
+              result.operation === "tokens" || result.operation === "pools"
+                ? result.requested
+                : 0,
+            dexReturned:
+              result.operation === "tokens" || result.operation === "pools"
+                ? result.returned
+                : 0,
+            [endpoint]: requests,
+            dexPartial: result.partial ?? 0,
+            dexDiscovered: result.discovered ?? 0,
+            dbBatchOperations: 1,
+          });
+          return true;
+        }
       } catch (error) {
+        await recordMinute(db, {
+          dexMs: Date.now() - backgroundStarted,
+          dexFailures: 1,
+        });
         if (p.blocked || safeReason(error) !== "Service headroom exhausted")
           throw error;
       }
@@ -253,7 +354,14 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
     completed = 0,
     partialJob = 0;
   try {
-    const result = await scanAsset(db, p, row, plan.intervals, health);
+    const result = await scanAsset(
+      db,
+      p,
+      row,
+      plan.intervals,
+      health,
+      allowBackfill,
+    );
     diagnostics = result.diagnostics ?? {};
     success = Number(!result.partial);
     partialJob = result.partial ? 1 : 0;
@@ -261,6 +369,8 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
     if (completed) await announceDiscovery(db);
     return true;
   } catch (error) {
+    partialJob = 1;
+    if (error instanceof AssetScanError) throw error;
     await db`update rwabit.asset set partial=true,schedule=(coalesce(schedule,'{}')-'claimedDue')||jsonb_build_object('retry','failed','error',${safeReason(error)}::text) where id=${row.id}`;
     await db`insert into rwabit.scan(asset,pages,partial,outcome) values(${row.id},0,true,'asset failed')`;
     throw new AssetScanError(safeReason(error));
@@ -280,6 +390,11 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
       durationMs: Date.now() - cycleStart,
       delayMs: delay,
       maxDelayMs: delay,
+      onTimeJobs: Number(delay <= 5000),
+      lateJobs: Number(delay > 5000),
+      priorityLateJobs: Number(row.lane === "priority" && delay > 5000),
+      priorityOnTimeJobs: Number(row.lane === "priority" && delay <= 5000),
+      retries: Number(Boolean(row.schedule?.retry)),
       attempts: p.attempts - cycleAttempts,
     });
   }
@@ -290,15 +405,30 @@ async function scanAsset(
   row: import("postgres").Row,
   intervals: number[],
   health: Awaited<ReturnType<typeof storageHealth>>,
+  withDexTrades: boolean,
 ) {
   const started = Date.now();
   const a = row.data as Asset;
   let tokens = row.tokens as Token[];
   const path = "/rwas/" + encodeURIComponent(a.id);
+  const mapAge = row.mapped
+    ? Date.now() - new Date(row.mapped).getTime()
+    : Infinity;
+  const [issuer] =
+    row.verified && tokens.length && mapAge > day && mapAge < 7 * day
+      ? await db`select data from rwabit.control where id='issuer-directory-v1' and at>now()-interval '7 days'`
+      : [];
+  const bulkConfirmed =
+    issuer &&
+    tokens.every(
+      (t) =>
+        Object.hasOwn(issuer.data, t.issuer) &&
+        Object.hasOwn(issuer.data[t.issuer], t.id) &&
+        issuer.data[t.issuer][t.id] === t.mint,
+    );
   if (
     (!row.verified && tokens.length > 0) ||
-    !row.mapped ||
-    Date.now() - new Date(row.mapped).getTime() > day
+    (mapAge > day && !bulkConfirmed)
   ) {
     tokens = applyUnits(
       a.id,
@@ -324,56 +454,77 @@ async function scanAsset(
     ? await db`select data from rwabit.control where id=${key} and at>now()-interval '5 minutes'`
     : [];
   const proofs = await assetProofs(db, a.id);
+  const aliases = aliasCache(proofs, tokens, row.schedule?.aliases);
+  const previousDex = row.schedule?.dexTicker;
+  const dexCurrent =
+    !proofs.length ||
+    (previousDex?.fingerprint === fingerprint &&
+      previousDex.revision === aliases.revision &&
+      previousDex.reuseUntil > Date.now());
   const stage =
     stored?.data?.fingerprint === fingerprint &&
-      Date.parse(stored.data.observed) > Date.now() - 300000
+    Date.parse(stored.data.observed) > Date.now() - 300000
       ? stored.data
-      : proofs.length
-        ? null
-        : await sharedCex(db, p, row, fingerprint);
-  const rows: unknown[] = stage?.rows || [];
+      : await sharedCex(db, p, row, fingerprint, dexCurrent);
+  const rows: unknown[] = [...(stage?.rows || [])];
   const observed: string = stage?.observed || new Date().toISOString();
   let malformed = false;
+  let pageFailure: string | null = null;
   const pageKeys = new Set<string>();
+  const allMarkets = !stage || (stage.shared && (stage.partial || !dexCurrent));
   let partial = true,
-    pages = 0;
-  if (!stage)
-    for (let page = 1; page <= 25; page++) {
-      const t = z
-        .object({
-          tickers: z.array(z.unknown()),
-          links: z.object({ next: z.string().nullable() }).optional(),
-        })
-        .parse(
-          await p.get(
-            path +
-            "/tickers?order=volume_desc&dex_pair_format=contract_address&depth=true&page=" +
-            page,
-          ),
-        );
-      pages++;
-      if (t.tickers.length === 100) {
-        const signature = JSON.stringify(t.tickers);
-        if (pageKeys.has(signature)) throw Error("Repeated ticker page");
-        pageKeys.add(signature);
+    fullPages = 0,
+    pages = stage?.pages ?? 0;
+  if (allMarkets) {
+    try {
+      for (let page = 1; page <= 25; page++) {
+        const t = z
+          .object({
+            tickers: z.array(z.unknown()),
+            links: z.object({ next: z.string().nullable() }).optional(),
+          })
+          .parse(
+            await p.get(
+              path +
+                "/tickers?order=volume_desc&dex_pair_format=contract_address&depth=true&page=" +
+                page,
+            ),
+          );
+        pages++;
+        fullPages++;
+        if (t.tickers.length === 100) {
+          const signature = JSON.stringify(t.tickers);
+          if (pageKeys.has(signature)) throw Error("Repeated ticker page");
+          pageKeys.add(signature);
+        }
+        malformed ||= t.tickers.some((row) => !isTicker(row));
+        rows.push(...t.tickers);
+        if (t.links ? t.links.next === null : t.tickers.length < 100) {
+          partial = false;
+          break;
+        }
       }
-      malformed ||= t.tickers.some((row) => !isTicker(row));
-      rows.push(...t.tickers);
-      if (t.links ? t.links.next === null : t.tickers.length < 100) {
-        partial = false;
-        break;
-      }
+    } catch (error) {
+      if (p.blocked || (!stage && !rows.some(isTicker))) throw error;
+      partial = true;
+      pageFailure = safeReason(error);
     }
-  partial = stage ? stage.partial : partial || malformed;
-  if (stage) pages = stage.pages;
-  const aliases = aliasCache(proofs, tokens, row.schedule?.aliases);
+  }
+  partial = allMarkets ? partial || malformed : Boolean(stage?.partial);
   const sourceTimes = new Map<unknown, string>();
   if (stage?.times)
     rows.forEach((raw, i) => {
       if (stage.times[i]) sourceTimes.set(raw, stage.times[i]);
     });
+  if (!allMarkets && stage?.shared && proofs.length && dexCurrent) {
+    for (const [i, raw] of (previousDex?.rows ?? []).entries()) {
+      rows.push(raw);
+      sourceTimes.set(raw, previousDex.times?.[i] ?? previousDex.observed);
+    }
+  }
+  let fallbackRequests = 0;
   // A verified pool supplies identity evidence. Only ticker responses supply last trades.
-  if (!stage && !partial) {
+  if (allMarkets && !partial && !withDexTrades) {
     const missingTokens = tokens.filter((t) =>
       proofs.some(
         (p) =>
@@ -388,7 +539,6 @@ async function scanAsset(
           }),
       ),
     );
-    let fallbackRequests = 0;
     for (const token of missingTokens) {
       const key = "coin-fallback:" + token.id;
       const [last] =
@@ -405,27 +555,37 @@ async function scanAsset(
         if (!last.data.complete) partial = true;
         continue;
       }
-      if (fallbackRequests >= 2) {
+      if (fallbackRequests >= 5) {
         partial = true;
         continue;
       }
-      fallbackRequests++;
       try {
         let complete = false,
           valid = true;
         const start = rows.length;
-        for (let page = 1; page <= 5; page++) {
+        for (let page = 1; page <= 5 && fallbackRequests < 5; page++) {
           const feed = z
             .object({ tickers: z.array(z.unknown()) })
             .parse(
               await p.get(
                 "/coins/" +
-                encodeURIComponent(token.id) +
-                "/tickers?dex_pair_format=contract_address&depth=true&page=" +
-                page,
+                  encodeURIComponent(token.id) +
+                  "/tickers?dex_pair_format=contract_address&exchange_ids=" +
+                  encodeURIComponent(
+                    [
+                      ...new Set(
+                        proofs
+                          .filter((v) => v.coin === token.id)
+                          .map((v) => v.dex),
+                      ),
+                    ].join(","),
+                  ) +
+                  "&page=" +
+                  page,
               ),
             );
           pages++;
+          fallbackRequests++;
           if (feed.tickers.some((t) => !isTicker(t))) {
             partial = true;
             valid = false;
@@ -458,8 +618,15 @@ async function scanAsset(
   const reg = await registry(db, p, rows, tokens);
   partial ||= reg.pending > 0;
   const now = observed;
-  const diagnostics = coverageCounters();
-  const legs = legsOf(
+  const diagnostics = {
+    ...coverageCounters(),
+    ...(stage?.diagnostics ?? {}),
+    fallbackRequests,
+    dexTradeRequests: 0,
+    dexTradeMarkets: 0,
+    dexTradeHints: 0,
+  };
+  let legs = legsOf(
     rows,
     a.id,
     tokens,
@@ -471,6 +638,24 @@ async function scanAsset(
     aliases,
     sourceTimes,
   );
+  if (withDexTrades && !health.pauseHistory) {
+    await tickerPoolHints(db, p, a.id, tokens, proofs, rows, reg.result);
+    if (!pageFailure) {
+      const result = await refreshDexTrades(
+        db,
+        p,
+        a.id,
+        tokens,
+        proofs,
+        legs,
+        interval,
+      );
+      legs = result.legs;
+      diagnostics.dexTradeRequests = result.requests;
+      diagnostics.dexTradeMarkets = result.trades;
+      diagnostics.dexTradeHints = result.hints;
+    }
+  }
   const ranked = legs.sort((a, b) => a.id.localeCompare(b.id)).slice(0, 256);
   if (ranked.length < legs.length) partial = true;
   const comparable = pairs(a, ranked, partial, Date.now(), 0).filter(
@@ -532,20 +717,63 @@ async function scanAsset(
   const state = partial
     ? {}
     : {
-      ...observation(legs, comparable, Date.now(), pages),
-      ...(!stage?.shared
-        ? {
-          batchCoverage: proofs.length ? null : batchCoverage(legs, tokens),
-          fullAt: Date.parse(observed),
-          fingerprint,
-        }
-        : {}),
-      dexRejections: diagnostics,
-      pairWitness,
-      awaitingFreshPair: !comparable.length && pairWitness !== null,
-      priorSpread: row.schedule?.spread ?? null,
-      priorMarkets: row.schedule?.markets ?? 0,
-    };
+        ...observation(legs, comparable, Date.now(), pages),
+        ...(allMarkets
+          ? {
+              batchCoverage: batchCoverage(legs, tokens),
+              fullAt: Date.parse(observed),
+              fullPages,
+              fingerprint,
+              ...(proofs.length
+                ? {
+                    dexTicker: (() => {
+                      const records = rows
+                        .flatMap((raw) => {
+                          const ticker = stagingTicker(raw);
+                          return ticker &&
+                            reg.result[ticker.market.identifier]?.kind === "DEX"
+                            ? [
+                                {
+                                  ticker,
+                                  observed: sourceTimes.get(raw) ?? observed,
+                                },
+                              ]
+                            : [];
+                        })
+                        .slice(0, 100);
+                      return {
+                        fingerprint,
+                        revision: aliases.revision,
+                        reuseUntil:
+                          Date.parse(observed) +
+                          1000 *
+                            Math.min(
+                              240,
+                              comparable.some(
+                                (route) =>
+                                  route.low.kind === "DEX" ||
+                                  route.high.kind === "DEX",
+                              )
+                                ? interval
+                                : Math.max(120, interval),
+                            ),
+                        observed,
+                        rows: records.map((r) => r.ticker),
+                        times: records.map((r) => r.observed),
+                      };
+                    })(),
+                  }
+                : {}),
+            }
+          : !stage?.shared
+            ? { batchCoverage: batchCoverage(legs, tokens), fingerprint }
+            : {}),
+        dexRejections: diagnostics,
+        pairWitness,
+        awaitingFreshPair: !comparable.length && pairWitness !== null,
+        priorSpread: row.schedule?.spread ?? null,
+        priorMarkets: row.schedule?.markets ?? 0,
+      };
   await db.begin(async (tx) => {
     await p.verifyLease(tx);
     if (reg.pending && !stage && !health.pauseHistory) {
@@ -602,9 +830,10 @@ async function scanAsset(
     const progress = partial
       ? {}
       : { firstInspected: row.schedule?.firstInspected || now };
-    await tx`update rwabit.asset set schedule=(coalesce(schedule,'{}'::jsonb)-'retry'-'error'-'claimedDue')||${tag({ ...state, aliases, ...progress, ...(retry ? { retry, error: reg.reason || undefined } : {}) })}::text::jsonb,scanned=${now},partial=${partial},due=${deadline}::timestamptz where id=${a.id}`;
-    await tx`insert into rwabit.scan(asset,pages,partial,outcome) values(${a.id},${stage && !stage.shared ? 0 : pages},${partial},${reg.pending ? "venue pending" : stage?.shared ? "shared CEX" : "ok"})`;
+    await tx`update rwabit.asset set schedule=(coalesce(schedule,'{}'::jsonb)-'retry'-'error'-'claimedDue')||${tag({ ...state, aliases, ...progress, ...(retry ? { retry, error: pageFailure || reg.reason || undefined } : {}) })}::text::jsonb,scanned=case when ${Boolean(pageFailure)} then scanned else ${now}::timestamptz end,partial=${partial},due=${deadline}::timestamptz where id=${a.id}`;
+    await tx`insert into rwabit.scan(asset,pages,partial,outcome) values(${a.id},${stage && !stage.shared ? 0 : pages},${partial},${pageFailure ? "page failed partial" : reg.pending ? "venue pending" : stage?.shared && !allMarkets ? "shared CEX" : "ok"})`;
   });
+  if (pageFailure) throw new AssetScanError(pageFailure);
   if (reg.pending)
     console.info("Venue verification pending", {
       asset: a.id,
@@ -641,5 +870,5 @@ async function scanAsset(
     }).catch((error) =>
       console.info("Chart refresh deferred", safeReason(error)),
     );
-  return { partial, diagnostics: stage ? undefined : diagnostics };
+  return { partial, diagnostics };
 }

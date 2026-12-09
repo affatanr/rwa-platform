@@ -184,6 +184,8 @@ for (const width of [1440, 1024, 390])
 test("hierarchical filters, reset, columns and search", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.locator(".venueDisclosure summary").click();
+  await page.getByRole("button", { name: "Expand CEX", exact: true }).click();
   await page.getByLabel("Alpha", { exact: true }).uncheck();
   await expect(page.getByLabel("CEX", { exact: true })).toHaveJSProperty(
     "indeterminate",
@@ -195,7 +197,7 @@ test("hierarchical filters, reset, columns and search", async ({ page }) => {
   await page.getByRole("button", { name: "Reset filters" }).click();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Columns", exact: true }).click();
-  await page.getByLabel("2% depth").uncheck();
+  await page.getByLabel("2% depth", { exact: true }).uncheck();
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("columnheader", { name: "2% depth" }),
@@ -469,11 +471,9 @@ test("persisted route priorities color individual routes in both themes", async 
     expect(new Set(styles.map((s) => s.height)).size).toBe(1);
     expect(styles[0].outline).toBe("solid");
     expect(styles[1].outline).toBe("solid");
-    await page
-      .locator(".scannerTable")
-      .screenshot({
-        path: "docs/images/v02-route-priorities-" + theme + ".png",
-      });
+    await page.locator(".scannerTable").screenshot({
+      path: "docs/images/v02-route-priorities-" + theme + ".png",
+    });
     await rows.nth(1).hover();
     await expect(rows.nth(1)).not.toHaveCSS("background-color", styles[1].bg);
   }
@@ -558,7 +558,7 @@ test("refreshes a route's priority without a reload and ticks deadlines without 
     const at = new Date().toISOString(),
       leg = {
         asset: "poll",
-        volume:null,
+        volume: null,
         mint,
         coin: "token",
         issuer: "fixture",
@@ -608,4 +608,81 @@ test("refreshes a route's priority without a reload and ticks deadlines without 
   await page.clock.fastForward(16000);
   await expect(row).toHaveAttribute("data-tier", "HOT");
   expect(external).toBe(0);
+});
+
+test("compact scanner controls preserve order and visibility in both themes", async ({
+  page,
+}) => {
+  for (const theme of ["light", "dark"]) {
+    await page.goto("/");
+    await page.evaluate((value) => {
+      localStorage.setItem("rwabit.v1.theme", JSON.stringify(value));
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await page.getByRole("button", { name: /Filters/ }).click();
+    await expect(page.getByLabel("Search venues")).toBeHidden();
+    await expect(page.getByText("Watchlist only", { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(
+      page.getByText("Estimated net assumptions", { exact: true }),
+    ).toHaveCount(0);
+    await page.screenshot({
+      animations: "disabled",
+      path: "docs/images/v021-filters-" + theme + ".png",
+    });
+    await page.locator(".venueDisclosure summary").click();
+    await page.getByRole("button", { name: "Expand CEX", exact: true }).click();
+    await expect(page.getByLabel("Alpha", { exact: true })).toBeVisible();
+    await page.screenshot({
+      animations: "disabled",
+      path: "docs/images/v021-venues-" + theme + ".png",
+    });
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Columns", exact: true }).click();
+    await expect(page.locator(".overlay")).toHaveCount(0);
+    await page.getByRole("button", { name: "Reset columns" }).click();
+    await page
+      .getByRole("button", { name: "Move Next update earlier" })
+      .click();
+    await page.getByLabel("2% depth", { exact: true }).uncheck();
+    await page.screenshot({
+      animations: "disabled",
+      path: "docs/images/v021-columns-" + theme + ".png",
+    });
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await expect
+      .poll(async () => {
+        const headings = await page.getByRole("columnheader").allTextContents();
+        return headings.indexOf("Next update") < headings.indexOf("Priority");
+      })
+      .toBe(true);
+    await expect(
+      page.getByRole("columnheader", { name: "2% depth" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "Columns", exact: true }).click();
+    await page.getByRole("button", { name: "Reset columns" }).click();
+    await page.getByLabel("Search scanner").click();
+    await expect(page.locator(".columnsPopover")).toHaveCount(0);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /Filters/ }).click();
+  await page.screenshot({
+    animations: "disabled",
+    path: "docs/images/v021-filters-mobile.png",
+  });
+  expect(
+    await page
+      .locator(".dialog")
+      .evaluate((node) => node.getBoundingClientRect().right),
+  ).toBeLessThanOrEqual(390);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".dialog")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await expect(page.locator(".columnsPopover")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
 });

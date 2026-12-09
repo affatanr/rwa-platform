@@ -135,6 +135,8 @@ export const isTicker = (row: unknown) => ticker.safeParse(row).success;
 export const coverageCounters = () => ({
   dexRows: 0,
   dexBaseMismatch: 0,
+  dexPoolAmbiguous: 0,
+  dexNoPoolProof: 0,
   dexQuoteUnresolved: 0,
   dexProductMismatch: 0,
   dexNonSpot: 0,
@@ -167,6 +169,20 @@ export function aliasCache(
           )
         : {},
   };
+}
+// Only known pool-specific paths name a pool. Swap/input/output links name tokens.
+export function tickerPool(link: string | null | undefined, venue: string) {
+  const url = https(link);
+  if (!url) return null;
+  const parsed = new URL(url);
+  const path =
+    parsed.hostname === "www.geckoterminal.com"
+      ? /^\/solana\/pools\/([^/]+)\/?$/
+      : parsed.hostname === "app.manifest.trade" && venue === "manifest"
+        ? /^\/market\/([^/]+)\/?$/
+        : null;
+  const address = path?.exec(parsed.pathname)?.[1];
+  return address && isAddress(address) ? address : null;
 }
 export function legsOf(
   rows: unknown[],
@@ -221,6 +237,9 @@ export function legsOf(
     }
     const observed = sourceTimes?.get(row) ?? now;
     const time = Date.parse(observed);
+    const explicitPool = dex
+      ? tickerPool(t.trade_url, t.market.identifier)
+      : null;
     const key = dex
       ? idFor(
           asset,
@@ -231,6 +250,7 @@ export function legsOf(
           t.target,
           t.target_coin_id ?? "",
           t.market.identifier,
+          explicitPool ?? "",
         )
       : "";
     const cached = aliases?.decisions[key];
@@ -252,6 +272,7 @@ export function legsOf(
             t.market.identifier,
             proofs,
             time,
+            explicitPool,
           );
     if (
       dex &&
@@ -261,7 +282,7 @@ export function legsOf(
     ) {
       const reason = proof
         ? "verified"
-        : !Object.hasOwn(stableMints, t.target_coin_id ?? "")
+        : t.target_coin_id && !Object.hasOwn(stableMints, t.target_coin_id)
           ? "unsupported quote"
           : proofs.some(
                 (p) => p.coin === token.id && p.dex === t.market.identifier,
@@ -283,8 +304,19 @@ export function legsOf(
             other.mint.toUpperCase() === token.mint.toUpperCase(),
         ))
     ) {
-      if (!t.target_coin_id || !Object.hasOwn(stableMints, t.target_coin_id))
+      const candidates = proofs.filter(
+        (p) => p.coin === token.id && p.dex === t.market.identifier,
+      );
+      if (t.target_coin_id && !Object.hasOwn(stableMints, t.target_coin_id))
         diagnostics.dexQuoteUnresolved++;
+      else if (!candidates.length) diagnostics.dexNoPoolProof++;
+      else if (
+        !explicitPool &&
+        candidates.filter(
+          (p) => p.quoteId === t.target_coin_id || !t.target_coin_id,
+        ).length > 1
+      )
+        diagnostics.dexPoolAmbiguous++;
       else diagnostics.dexBaseMismatch++;
       continue;
     }
@@ -292,7 +324,7 @@ export function legsOf(
     const quote = quoteIdentity(
       v.kind,
       proof?.quote ?? t.target,
-      t.target_coin_id,
+      proof?.quoteId ?? t.target_coin_id,
     );
     const nativePrice = number(t.last);
     if (!quote) {
@@ -334,6 +366,7 @@ export function legsOf(
       ...(proof
         ? {
             pool: proof.pool,
+            ...(explicitPool ? { poolExplicit: true } : {}),
             baseAlias: t.base,
             quoteAlias: t.target,
             liquidity: proof.liquidity,

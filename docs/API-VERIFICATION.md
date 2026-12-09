@@ -40,3 +40,37 @@ The development run used the documentation MCP, the saved export, test adapters 
 | Multi-pool | Analyst and higher plans support up to 50 addresses per request. Missing addresses may be omitted. An unrecognized or expired local plan confirmation limits the batch to one. Pool data can update much faster than the worker's daily identity revalidation. Market publication still requires matching fresh ticker trades. [Multiple pools](https://docs.coingecko.com/reference/pools-addresses) |
 
 A sequential fixture with five due stocks and two known exchanges used two successful pages in place of five asset pages. Two verified pools also shared one request in the PostgreSQL test. These measure conditional savings. Extra pagination, uncovered markets and provider errors still consume attempts. The first explicitly approved live run should compare endpoint counters, completed jobs, pool proofs, accepted markets and actual delay using the README procedure.
+
+## Version 0.2.1 batch contract review, 9 December 2026
+
+Official documentation was reviewed through CoinGecko Docs MCP and the published API reference. No paid provider request was made for this review.
+
+| Endpoint | Documented behavior relevant to the planner |
+|---|---|
+| `/onchain/categories/{category_id}/pools` | Up to 20 ranked pools per page. Category results are a discovery hint and do not prove complete token coverage. [Reference](https://docs.coingecko.com/reference/pools-category) |
+| `/onchain/networks/{network}/tokens/multi/{addresses}` | Multi-address token data with related top pools. The published changelog documents a 50-address maximum for paid plans. Returned token rows and included pools remain partial evidence and require exact local identity checks. [Reference](https://docs.coingecko.com/reference/tokens-data-contract-addresses) · [Changelog](https://docs.coingecko.com/changelog#february-2025) |
+| `/onchain/networks/{network}/pools/multi/{addresses}` | Up to 50 addresses on Analyst and above. Missing addresses may be omitted. Returned price fields describe pool state and implied prices, not venue-specific last trades. [Reference](https://docs.coingecko.com/reference/pools-addresses) |
+| `/rwas/issuers/list` and `/rwas/issuers/{id}` | The list is unpaginated. Issuer detail returns associated tokens and platform addresses, useful for a bulk metadata cross-check against locally approved issuer policy. [List](https://docs.coingecko.com/reference/rwas-issuers-list) · [Detail](https://docs.coingecko.com/reference/rwas-issuers-id) |
+| `/rwas/markets` | Bulk RWA market metadata supports stock filtering and issuer selection. It is not a replacement for exact token mapping or ticker trade evidence. [Reference](https://docs.coingecko.com/reference/rwas-markets) |
+| `/exchanges/{id}/tickers` | A request accepts multiple coin IDs and paginates 100 rows. Stable `base_target` ordering and depth are available. A batch must be checked for each expected market and page before coverage is complete. [Reference](https://docs.coingecko.com/reference/exchanges-id-tickers) |
+| `/rwas/{id}/tickers`, `/coins/{id}/tickers` | Both provide paginated observations. Preserve actual last-trade time, quote identity, stale/anomaly flags, and distinguish incremental fallback coverage from a complete asset scan. [RWA](https://docs.coingecko.com/reference/rwas-id-tickers) · [Coin](https://docs.coingecko.com/reference/coins-id-tickers) |
+
+Successful requests consume monthly credits. HTTP errors count toward rate limits. On-chain cache hits may be served without an additional credit, so forecasts conservatively reserve for successful calls unless runtime accounting establishes otherwise. [Usage credits](https://docs.coingecko.com/reference/authentication#usage-credits) · [Account usage](https://docs.coingecko.com/reference/api-usage)
+
+The operator-approved live probe matched six fresh stablecoin markets on MEXC using one exchange request. The individual RWA baseline needed four requests across MCD, MSFT, META and NFLX. Separate requests returned 20 ranked category pools, 50 of 50 exact Solana token identities and 50 of 50 verified pool identities. The account ledger increased by nine attempts and nine credits, including one account-usage request. Queried coverage and table sizes were unchanged. [Live results and accounting](V0.2.1-PROGRESS.md#live-verification)
+
+## DEX discovery optimization
+
+The approved 9 December 2026 live sample completed at 16:49 UTC in 23.3 seconds. The candidate cohort used 50 eligible Solana mints, including 25 with verified pool and market evidence.
+
+| Probe | Attempts | Result |
+| --- | ---: | --- |
+| Tokenized-stock category | 1 | 20 pools, zero eligible. Of the 20, 19 had eligible stock mints paired with unsupported quotes and one had no eligible mint. The earlier hosted cursor was already on page 30 with zero cumulative accepted pools. |
+| Exact-mint token batch | 1 | 50 of 50 token identities, 33 included top pools, and 28 eligible stock/stablecoin pool proofs. |
+| Solana quote-side Megafilter | 1 | 20 candidate pools, zero eligible exact stock/stablecoin proofs. |
+| Individual pool pages for MRVLx, MAx and MUx | 3 | 17 eligible proofs across 23 rows. Individual pages can add depth where a top-pool batch leaves a useful gap. |
+| Combined address verification | 1 | 50 of 50 pool addresses returned and 45 eligible pool proofs confirmed, including all 25 sampled prior proofs. |
+| Token trades for MRVLx, MAx, MUx and ORCLx | 4 | 197 rows, zero fresh verified DEX markets and zero displayable routes. ORCLx returned a further cursor. The sample did not establish complete trade history. |
+| Account reconciliation | 1 | Total ledger change of 12 attempts and 12 credits. Accounted use rose from 11,785 to 11,797. |
+
+The probe preserved the 340 stored pool proofs, 398 completed mappings, 28 eligible DEX markets, earliest deadlines and table sizes. The lease was free after it ran. The new worker prioritizes mint and pool batches, defers individual work unsupported by stored evidence, and uses recent pool activity to select trade requests. Actual freshness and route coverage under continuous operation depend on real trading activity.

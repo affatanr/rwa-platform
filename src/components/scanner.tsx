@@ -8,7 +8,6 @@ import {
   ArrowLeftRight,
   ChartNoAxesCombined,
   ChevronRight,
-  Columns3,
   GitCompareArrows,
   Layers3,
   Search,
@@ -19,6 +18,7 @@ import {
   Network,
   RefreshCw,
 } from "lucide-react";
+import { ColumnPicker } from "./columns";
 import { Badge } from "./primitives/badge";
 import { lowVolume, volumeWarning } from "@/lib/quality";
 import { defaults, FilterPanel, type Filters } from "./filters";
@@ -234,6 +234,10 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
     "columns." + mode,
     optional.map((c) => c[0]),
   );
+  const [columnOrder, setColumnOrder] = useLocal<string[]>(
+    "columnOrder." + mode,
+    optional.map(([id]) => id),
+  );
   const [watch] = useLocal<string[]>("routes", []);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState(f.q);
@@ -287,9 +291,15 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
       <ArrowDownUp size={11} />
     </button>
   );
-  const visible = optional.filter(
-    ([k]) => cols.includes(k) && (k !== "net" || mode === "exchange"),
-  );
+  const visible = [...optional]
+    .sort((a, b) => {
+      const rank = (id: string) =>
+        columnOrder.includes(id)
+          ? columnOrder.indexOf(id)
+          : optional.findIndex(([key]) => key === id) + columnOrder.length;
+      return rank(a[0]) - rank(b[0]);
+    })
+    .filter(([k]) => cols.includes(k) && (k !== "net" || mode === "exchange"));
   const active =
     f.exclude.length +
     f.groups.length +
@@ -331,39 +341,19 @@ function ScannerTable({ mode }: { mode: "exchange" | "issuer" }) {
             <FilterPanel
               f={f}
               set={set}
-              mode={mode}
               venues={v.data || []}
               quotes={quotes.data || []}
             />
           </DialogBox>
-          <DialogBox
-            label="Visible columns"
-            trigger={
-              <button className="btn">
-                <Columns3 size={15} />
-                Columns
-              </button>
-            }
-          >
-            {optional
-              .filter(([k]) => mode === "exchange" || k !== "net")
-              .map(([k, label]) => (
-                <label className="checkRow" key={k}>
-                  <input
-                    type="checkbox"
-                    checked={cols.includes(k)}
-                    onChange={() =>
-                      setCols(
-                        cols.includes(k)
-                          ? cols.filter((c) => c !== k)
-                          : [...cols, k],
-                      )
-                    }
-                  />
-                  {label}
-                </label>
-              ))}
-          </DialogBox>
+          <ColumnPicker
+            columns={optional.filter(
+              ([key]) => mode === "exchange" || key !== "net",
+            )}
+            enabled={cols}
+            setEnabled={setCols}
+            order={columnOrder}
+            setOrder={setColumnOrder}
+          />
         </div>
       </div>
       {active > 0 && (

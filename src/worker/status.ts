@@ -11,9 +11,21 @@ const total = (b: Bucket[], key: string) =>
   b.reduce((n, r) => n + (r.data[key] ?? 0), 0);
 function measurements(b: Bucket[]) {
   const jobs = total(b, "jobs");
+  const metric = (key: string) => total(b, key);
+  const batchRequests =
+    metric("cexBatchRequests") +
+    metric("dexTokenBatchRequests") +
+    metric("dexPoolBatchRequests");
+  const batchItems = metric("cexExpected") + metric("dexItems");
+  const batchReturned = metric("cexReturned") + metric("dexReturned");
   return {
     jobs,
     firstStarts: total(b, "firstJobs"),
+    measuredStarts: total(b, "onTimeJobs") + total(b, "lateJobs"),
+    onTimeJobs: total(b, "onTimeJobs"),
+    measuredPriorityStarts:
+      total(b, "priorityOnTimeJobs") + total(b, "priorityLateJobs"),
+    priorityOnTimeJobs: total(b, "priorityOnTimeJobs"),
     recurringStarts: total(b, "recurringJobs"),
     firstCompleted: total(b, "firstCompleted"),
     successful: total(b, "successful"),
@@ -47,6 +59,38 @@ function measurements(b: Bucket[]) {
     maximumStartDelaySeconds: jobs
       ? round(Math.max(...b.map((r) => r.data.maxDelayMs || 0)) / 1000)
       : null,
+    ingestion: {
+      batchRequests,
+      batchItems,
+      batchReturned,
+      averageBatchSize: batchRequests
+        ? round(batchItems / batchRequests)
+        : null,
+      utilizationPercent: batchItems
+        ? round((batchReturned * 100) / batchItems)
+        : null,
+      cexExpected: metric("cexExpected"),
+      cexReturned: metric("cexReturned"),
+      cexMissing: metric("cexMissing"),
+      cexNewKeys: metric("cexNewKeys"),
+      cexAvoided: metric("cexAvoided"),
+      dexRequests:
+        metric("dexCategoryRequests") +
+        metric("dexTokenBatchRequests") +
+        metric("dexPoolBatchRequests") +
+        metric("dexDeepRequests"),
+      dexJobs: metric("dexJobs"),
+      dexCompleted: metric("dexCompleted"),
+      poolsDiscovered: metric("dexDiscovered"),
+      exactTradeRequests: metric("dexTradeRequests"),
+      exactTradeMarkets: metric("dexTradeMarkets"),
+      exactTradeHints: metric("dexTradeHints"),
+      fallbackRequests: metric("fallbackRequests"),
+      retries: metric("retries"),
+      partialFailures: metric("partial"),
+      deduplicated: metric("deduplicated"),
+      databaseBatchOperations: metric("dbBatchOperations"),
+    },
   };
 }
 export async function workerStatus(db: Sql) {
@@ -54,7 +98,7 @@ export async function workerStatus(db: Sql) {
     range = 15;
   const state = await discovery(db);
   const control =
-    await db`select id,at,data from rwabit.control where id in ('tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed')`;
+    await db`select id,at,data from rwabit.control where id in ('tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed','dex-category-v1','issuer-directory-v1','catalog-refresh-retry')`;
   const entry = (id: string) => control.find((r) => r.id === id);
   const plan = entry("tier-plan")?.data;
   const queue =
@@ -115,16 +159,55 @@ export async function workerStatus(db: Sql) {
   const [backfill] =
     await db`with m as (select a.id,t,count(*) over(partition by upper(t->>'mint')) owners from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens)t)
   select count(*)::int mappings,count(*) filter(where owners>1)::int ambiguous,count(*) filter(where owners=1 and c.data->>'complete'='true')::int completed,
-  count(*) filter(where owners=1 and coalesce(c.data->>'complete','false')<>'true')::int pending,count(*) filter(where c.data->>'reason'='pool discovery deferred')::int retry
+  count(*) filter(where owners=1 and coalesce(c.data->>'complete','false')<>'true')::int pending,
+  count(*) filter(where owners=1 and coalesce(c.data->>'complete','false')<>'true' and c.data->>'discoveryDeferred'='true')::int targeted_deferred,count(*) filter(where (c.data->>'retry'='true' or c.data->>'reason'='pool discovery deferred'))::int retry
   from m left join rwabit.control c on c.id=concat('dex-job:',m.id,':',t->>'id',':',t->>'issuer',':',t->>'mint')`;
   const [pools] =
     await db`select count(*)::int verified_pools from rwabit.control where id like 'dex-pool:%' and (data->>'verified')::bigint>extract(epoch from now()-interval '7 days')*1000`;
+  const [dexJobs] = await db`select
+    count(*)::int jobs,
+    count(*) filter(where data->>'complete'='true')::int complete,
+    count(*) filter(where coalesce(data->>'reason','')<>'')::int with_reason,
+    count(*) filter(where data->>'reason' ilike '%ambiguous%')::int ambiguous,
+    count(*) filter(where data->>'reason' ilike '%quote%')::int quote_rejected,
+    count(*) filter(where data->>'reason' ilike '%mint%' or data->>'reason' ilike '%base%')::int identity_rejected,
+    count(*) filter(where coalesce(data->>'reason','')<>'')::int retry_or_rejected
+    from rwabit.control where id like 'dex-job:%'`;
+  const [batchCapability] =
+    await db`select id,at,data-'scope' data from rwabit.control where id='dex-batch-capability'`;
+  const [runtime] =
+    await db`select data from rwabit.control where id='worker-runtime'`;
   const aliases =
     await db`select v->>'reason' reason,count(*)::int cached_decisions from rwabit.eligible_asset a cross join lateral jsonb_each(a.schedule->'aliases'->'decisions') m(k,v) where (v->>'expires')::bigint>extract(epoch from now())*1000 group by 1`;
   const markets =
     await db`select data->>'kind' kind,count(*)::int unique_markets,count(distinct venue)::int unique_venues from rwabit.eligible_market where venue<>'ondo_global_markets' and data->>'quoteId' in ('usd-coin','tether') and ${currentDexLeg(db, db`data`)} group by 1`;
   const routes =
     await db`select data->'low'->>'kind' lower_kind,data->'high'->>'kind' higher_kind,coalesce((select c.data->>r.id from rwabit.control c where id='route-priorities'),'COLD') priority,count(*)::int current_routes,count(distinct asset)::int unique_assets from rwabit.eligible_route r where ${currentRoute(db)} and data->'low'->>'venue'<>'ondo_global_markets' and data->'high'->>'venue'<>'ondo_global_markets' group by 1,2,3`;
+  const comparisonEvidence = await db`with market_evidence as materialized (
+    select id,asset,mint,data->>'coin' coin,data->>'issuer' issuer,data->>'quoteId' quote,
+      data->>'family' family,data->>'kind' kind,(data->>'nativePrice')::numeric price,
+      (data->>'at')::timestamptz traded,(data->>'observed')::timestamptz observed,
+      coalesce((data->>'flag')::boolean,true) flagged,coalesce((data->>'interval')::int,0) cadence
+    from rwabit.eligible_market where venue<>'ondo_global_markets' and (data->>'nativePrice')::numeric>0
+      and data->>'quoteId' in ('usd-coin','tether') and ${currentDexLeg(db, db`data`)}
+  ), comparable as (
+    select a.kind lower_kind,b.kind higher_kind,
+      case
+        when a.flagged or b.flagged then 'provider_flagged'
+        when a.traded not between now()-interval '15 minutes' and now()+interval '30 seconds'
+          or b.traded not between now()-interval '15 minutes' and now()+interval '30 seconds' then 'trade_time'
+        when a.observed not between now()-greatest(300,2*a.cadence)*interval '1 second' and now()+interval '30 seconds'
+          or b.observed not between now()-greatest(300,2*b.cadence)*interval '1 second' and now()+interval '30 seconds' then 'observation_time'
+        when abs(extract(epoch from a.traded-b.traded))>300 then 'trade_skew'
+        when (b.price-a.price)*100/a.price>100 then 'spread_anomaly'
+        when (b.price-a.price)*100/a.price<0.25 then 'below_threshold'
+        else 'passes_freshness_and_spread'
+      end reason
+    from market_evidence a join market_evidence b
+      on a.asset=b.asset and a.coin=b.coin and a.issuer=b.issuer and a.mint=b.mint
+      and a.quote=b.quote and a.family<>b.family and (a.price,a.id)<(b.price,b.id)
+  )
+  select lower_kind,higher_kind,reason,count(*)::int candidate_pairs from comparable group by 1,2,3 order by 1,2,3`;
   const [endpoints] = q
     ? await db`select data from rwabit.control where id=${"endpoints:" + q.period}`
     : [];
@@ -137,18 +220,52 @@ export async function workerStatus(db: Sql) {
     asOf: new Date(now),
     mode: state.pending
       ? "Bootstrap"
-      : backfill.pending
+      : backfill.pending > backfill.targeted_deferred
         ? "DEX Backfill"
         : "Steady-state",
     dexBackfill: {
       ...backfill,
       ...pools,
+      jobs: dexJobs,
+      category: entry("dex-category-v1")?.data ?? null,
+      batchCapability: batchCapability ?? null,
+      estimatedCompletion:
+        leader.active &&
+        recentMetrics.ingestion.dexCompleted >= 10 &&
+        observedMinutes >= 10 &&
+        latest &&
+        +new Date(latest.at) > now - 120000 &&
+        backfill.pending
+          ? new Date(
+              now +
+                (backfill.pending / recentMetrics.ingestion.dexCompleted) *
+                  range *
+                  60000,
+            )
+          : null,
       firstCompletedAt: entry("dex-backfill-completed")?.at ?? null,
       aliases,
       lastPoolBatch: entry("dex-last-batch")?.data ?? null,
     },
-    coverage: { markets, routes },
+    coverage: {
+      markets,
+      routes,
+      comparisonEvidence,
+      directions: ["CEX", "DEX"].flatMap((lower) =>
+        ["CEX", "DEX"].map((higher) => ({
+          lower,
+          higher,
+          currentRoutes: routes
+            .filter((r) => r.lower_kind === lower && r.higher_kind === higher)
+            .reduce((sum, r) => sum + r.current_routes, 0),
+        })),
+      ),
+    },
     listingDirectory: entry("listing-refresh")?.data ?? null,
+    catalog: {
+      issuerDirectoryAt: entry("issuer-directory-v1")?.at ?? null,
+      retry: entry("catalog-refresh-retry")?.data ?? null,
+    },
     sources: {
       periodAttempts: endpoints?.data ?? {},
       lastExchangeBatch: entry("cex-last-batch")?.data ?? null,
@@ -199,6 +316,7 @@ export async function workerStatus(db: Sql) {
       })),
     },
     throughput: {
+      runtime: runtime?.data ?? null,
       windowMinutes: range,
       successfulScansPerMinute: successRate,
       apiAttemptsLastMinute: (Array.isArray(window)
@@ -218,6 +336,35 @@ export async function workerStatus(db: Sql) {
       sufficientForRecurringDemand:
         recentMetrics.jobs >= 10 && observedMinutes >= 10
           ? recentMetrics.recurringCompleted / range >= demand
+          : null,
+    },
+    deadlineCompliance: {
+      measuredAtFiveSecondsPercent: recentMetrics.measuredStarts
+        ? round((100 * recentMetrics.onTimeJobs) / recentMetrics.measuredStarts)
+        : null,
+      measuredPriorityAtFiveSecondsPercent: recentMetrics.measuredPriorityStarts
+        ? round(
+            (100 * recentMetrics.priorityOnTimeJobs) /
+              recentMetrics.measuredPriorityStarts,
+          )
+        : null,
+      recentJobs: recentMetrics.jobs,
+      averageLatenessSeconds: recentMetrics.averageStartDelaySeconds,
+      maximumLatenessSeconds: recentMetrics.maximumStartDelaySeconds,
+      priority: recentMetrics.delaysByLane.priority,
+      discovery: recentMetrics.delaysByLane.discovery,
+      background: recentMetrics.delaysByLane.background,
+      targetAndEffectiveIntervals: [-1, 0, 1, 2, 3, 4].map((t) => ({
+        tier: tiers[t] ?? "Unassigned / no eligible product",
+        targetSeconds: targets[t] || null,
+        effectiveSeconds: plan?.intervals?.[t] ?? null,
+      })),
+      overload: plan?.overloadReasons?.length
+        ? plan.overloadReasons
+        : recentMetrics.jobs >= 10 && observedMinutes >= 10
+          ? recentMetrics.recurringCompleted / range < demand
+            ? ["Measured recurring throughput is below scheduled demand"]
+            : []
           : null,
     },
     sourceCoverageLastSevenDays: Object.fromEntries(

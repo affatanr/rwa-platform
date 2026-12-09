@@ -19,6 +19,7 @@ import {
 } from "../src/db/reads";
 import { balances, programs } from "../src/lib/portfolio";
 import { egressPolicy } from "../src/db/egress";
+let statements = 0;
 let pg: PGlite, server: PGLiteSocketServer, db: ReturnType<typeof postgres>;
 vi.mock("../src/worker/listed-equities.json", () => ({
   default: {
@@ -37,7 +38,7 @@ beforeEach(() => {
   vi.stubEnv(
     "COINGECKO_PERIOD_END",
     new Date(Date.now() + 29 * 86400000).toISOString().slice(0, 10) +
-    "T00:00:00Z",
+      "T00:00:00Z",
   );
   vi.stubEnv("COINGECKO_PERIOD_OPENING_USED", "4");
 });
@@ -129,7 +130,12 @@ beforeAll(async () => {
   server = new PGLiteSocketServer({ db: pg, port: 0, host: "127.0.0.1" });
   await server.start();
   const url = "postgres://postgres@" + server.getServerConn() + "/postgres";
-  db = postgres(url, { max: 1, prepare: false, onnotice: () => { } });
+  db = postgres(url, {
+    max: 1,
+    prepare: false,
+    onnotice: () => {},
+    debug: () => statements++,
+  });
   await migrate(drizzle(db), {
     migrationsFolder: "drizzle",
     migrationsSchema: "rwabit_migrations",
@@ -196,9 +202,7 @@ it("persists a full scan atomically, pages once and serves filters/history witho
 
   expect(chartReview?.data).toBe("aggregate");
 
-  const chartCalls = requests.filter(
-    (p) => p.endsWith("/market_chart"),
-  ).length;
+  const chartCalls = requests.filter((p) => p.endsWith("/market_chart")).length;
 
   expect(chartCalls).toBeGreaterThan(0);
 
@@ -211,14 +215,12 @@ it("persists a full scan atomically, pages once and serves filters/history witho
     await cycle(db, provider);
 
     expect(
-      info.mock.calls.some(
-        ([message]) => message === "Chart refresh deferred",
-      ),
+      info.mock.calls.some(([message]) => message === "Chart refresh deferred"),
     ).toBe(false);
 
-    expect(
-      requests.filter((p) => p.endsWith("/market_chart")),
-    ).toHaveLength(chartCalls);
+    expect(requests.filter((p) => p.endsWith("/market_chart"))).toHaveLength(
+      chartCalls,
+    );
   } finally {
     info.mockRestore();
   }
@@ -371,11 +373,11 @@ it("requires fresh evidence from both legs to close, and keeps sub-threshold pai
   vi.stubGlobal("fetch", async (url: string) =>
     url.includes("/tickers")
       ? Response.json({
-        tickers: [
-          ticker("cex"),
-          { ...ticker("dex"), last_traded_at: "2001-01-01T00:00:00Z" },
-        ],
-      })
+          tickers: [
+            ticker("cex"),
+            { ...ticker("dex"), last_traded_at: "2001-01-01T00:00:00Z" },
+          ],
+        })
       : adapter(url),
   );
   await db`update rwabit.asset set due=now() where id='nvidia'`;
@@ -474,11 +476,11 @@ it("keeps prior snapshots on a failed ticker page and persists provider backoff"
   const send = vi.fn((url: string) =>
     url.includes("/tickers") && url.includes("page=2")
       ? Promise.resolve(
-        new Response(null, {
-          status: 429,
-          headers: { "Retry-After": "120" },
-        }),
-      )
+          new Response(null, {
+            status: 429,
+            headers: { "Retry-After": "120" },
+          }),
+        )
       : adapter(url),
   );
   vi.stubGlobal("fetch", send);
@@ -571,7 +573,7 @@ it("reserves recurring and discovery starts under sustained backlog and counts c
   expect((await workerStatus(db)).initialDiscovery.percent).toBe(100);
 });
 
-it("resumes pool pagination across restarts, withholds incomplete evidence and refreshes due pools together", async () => {
+it("resumes pool pagination across restarts, exposes verified partial evidence and refreshes due pools together", async () => {
   const { dexMaintenance, assetProofs } = await import("../src/worker/dex");
   const provider = new Provider(db),
     pages: string[] = [];
@@ -587,15 +589,22 @@ it("resumes pool pagination across restarts, withholds incomplete evidence and r
       return { data: Array.from({ length: 20 }, () => base) };
     return { data: [rawPool(mint, "second-dex", ticker("dex").target, mint)] };
   });
+  await db`insert into rwabit.control(id,data) values('dex-category-v1',jsonb_build_object('next',${Date.now() + 86400000}::bigint)) on conflict(id) do update set data=excluded.data`;
+  const job = "dex-job:nvidia:token:xstocks-ecosystem:" + mint;
+  await db`insert into rwabit.control(id,data) values(${job},'{"page":1,"retry":true,"next":0}'::jsonb)
+      on conflict(id) do update set data=excluded.data,at=now()`;
   await dexMaintenance(db, provider);
   const [pending] =
     await db`select data from rwabit.control where id like 'dex-job:%'`;
   expect(pending.data).toMatchObject({ complete: false, page: 2 });
+  expect(
+    (await assetProofs(db, "nvidia")).some((proof) => proof.pool === owner),
+  ).toBe(true);
   await dexMaintenance(db, provider);
   expect((await assetProofs(db, "nvidia")).length).toBe(2);
   expect(await dexMaintenance(db, provider)).toBe(false);
   expect(pages).toHaveLength(2);
-  await db`update rwabit.control set at=now()-interval '2 days' where id like 'dex-pool:%'`;
+  await db`update rwabit.control set data=jsonb_set(data,'{stateDue}','0') where id like 'dex-pool:%'`;
   batch = true;
   await dexMaintenance(db, provider);
   expect(pages[2].split("/multi/")[1].split("?")[0].split(",").sort()).toEqual(
@@ -629,67 +638,131 @@ it("uses an evidence-backed coin fallback only for missing DEX coverage and reus
   expect(again.observed).toEqual(first.observed);
   expect(again.data.nativePrice).toBe(price);
 });
-it("shares two complete exchange pages across five due assets and reuses cached packets after restart", async () => {
+it("shares exchanges across overlapping market sets and reuses persisted packets", async () => {
   const { sharedCex, batchKey } = await import("../src/worker/cex-batch");
-  const ids = Array.from({ length: 5 }, (_, i) => "batch-" + i);
-  for (const id of ids) {
+  const venuesByStock = [
+    ["a", "b"],
+    ["a"],
+    ["a", "b"],
+    ["b"],
+    ["a", "c"],
+    ["c"],
+  ];
+  const ids = venuesByStock.map((_, i) => "batch-" + i);
+  const { getAddressDecoder } = await import("@solana/addresses");
+  for (const [i, id] of ids.entries()) {
     const tokens = [
       {
         id,
-        mint: (await import("@solana/addresses"))
-          .getAddressDecoder()
-          .decode(new Uint8Array(32).fill(ids.indexOf(id) + 3)),
+        mint: getAddressDecoder().decode(new Uint8Array(32).fill(i + 3)),
         issuer: "xstocks-ecosystem",
         symbol: "TEST",
       },
     ];
+    const venues = venuesByStock[i];
     const schedule = {
       fullAt: Date.now(),
       fingerprint: id,
       batchCoverage: {
         coins: [id],
-        venues: ["a", "b"],
-        keys: ["a", "b"].map((v) => batchKey(id, v, "usd-coin")),
+        venues,
+        keys: venues.map((v) => batchKey(id, v, "usd-coin")),
       },
     };
-    await db`insert into rwabit.asset(id,name,symbol,tokens,verified,partial,due,data,schedule) values(${id},${id},'TEST',${JSON.stringify(tokens)}::text::jsonb,true,false,now(),jsonb_build_object('listing',jsonb_build_object('expires',now()+interval '1 day')),${JSON.stringify(schedule)}::text::jsonb)`;
+    await db`insert into rwabit.asset(id,name,symbol,tokens,verified,partial,due,mapped,data,schedule)
+      values(${id},${id},'TEST',${JSON.stringify(tokens)}::text::jsonb,true,false,now(),now(),
+      jsonb_build_object('listing',jsonb_build_object('expires',now()+interval '1 day')),${JSON.stringify(schedule)}::text::jsonb)`;
   }
   const provider = new Provider(db);
   const get = vi.spyOn(provider, "get").mockImplementation(async (path) => {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const id = path.split("/")[2];
+    const u = new URL("https://fixture.invalid" + path);
+    const venue = u.pathname.split("/")[2];
+    if (u.pathname.startsWith("/rwas/"))
+      return {
+        tickers: venuesByStock[ids.indexOf(venue)].map((v) => ({
+          ...ticker(v),
+          coin_id: venue,
+        })),
+      };
     return {
-      tickers: path.startsWith("/rwas/")
-        ? ["a", "b"].map((v) => ({ ...ticker(v), coin_id: id }))
-        : ids.map((coin) => ({ ...ticker(id), coin_id: coin })),
+      tickers: u.searchParams
+        .get("coin_ids")!
+        .split(",")
+        .map((coin) => ({ ...ticker(venue), coin_id: coin })),
     };
   });
-  const began = performance.now();
+  const baseline = [];
+  const serialStart = performance.now(),
+    serialStatementStart = statements;
   for (const id of ids) {
-    const [row] = await db`select * from rwabit.asset where id=${id}`;
-    await provider.get("/rwas/" + row.id + "/tickers?page=1");
+    const [a] = await db`select id from rwabit.asset where id=${id}`;
+    const result = (await provider.get(
+      "/rwas/" + a.id + "/tickers?page=1",
+    )) as { tickers: ReturnType<typeof ticker>[] };
+    baseline.push(...result.tickers);
   }
-  const serialMs = performance.now() - began;
-  expect(get).toHaveBeenCalledTimes(5);
+  const serialMs = performance.now() - serialStart,
+    serialStatements = statements - serialStatementStart;
+  expect(get).toHaveBeenCalledTimes(6);
   get.mockClear();
-  const batchedAt = performance.now();
-  for (const id of ids) {
+  const pairs = [];
+  const started = performance.now(),
+    batchStatementStart = statements;
+  for (const [i, id] of ids.entries()) {
     const [row] = await db`select * from rwabit.asset where id=${id}`;
     const packet = await sharedCex(db, provider, row, id);
-    expect(packet?.rows).toHaveLength(2);
+    expect(packet?.partial).toBe(false);
+    expect(packet?.rows.map((t) => t.market.identifier).sort()).toEqual(
+      venuesByStock[i],
+    );
+    pairs.push(...packet!.rows);
   }
-  console.info(
-    "Offline source selection, five stocks and 100 ms fixture latency",
-    {
-      serialMs: Math.round(serialMs),
-      sharedMs: Math.round(performance.now() - batchedAt),
-    },
-  );
-  expect(get).toHaveBeenCalledTimes(2);
-  expect(
-    (await db`select data from rwabit.control where id='cex-last-batch'`)[0]
-      .data,
-  ).toMatchObject({ requests: 2, satisfied: 5, estimatedAvoided: 3 });
+  const batchStatements = statements - batchStatementStart;
+  const [metrics] =
+    await db`select data from rwabit.control where id='cex-last-batch'`;
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(metrics.data).toMatchObject({
+    requests: 3,
+    satisfied: 6,
+    estimatedAvoided: 3,
+    cexExpected: 9,
+    cexReturned: 9,
+  });
+  const key = (t: Pick<ReturnType<typeof ticker>, "market" | "coin_id">) =>
+    JSON.stringify([t.market.identifier, t.coin_id]);
+  expect(pairs.map(key).sort()).toEqual(baseline.map(key).sort());
+  console.info("Equivalent exchange fixture", {
+    individualRequests: ids.length,
+    exchangeRequests: 3,
+    observations: pairs.length,
+    serialMs: Math.round(serialMs),
+    serialStatements,
+    batchStatements,
+    batchPersistenceMs: Math.round(performance.now() - started),
+  });
+  await db`delete from rwabit.control where id like 'cex-batch:%'`;
+  get.mockClear();
+  get.mockImplementation(async (path) => {
+    const u = new URL("https://fixture.invalid" + path);
+    const venue = u.pathname.split("/")[2];
+    if (venue === "b") throw Error("Provider HTTP 502");
+    return {
+      tickers: u.searchParams
+        .get("coin_ids")!
+        .split(",")
+        .map((coin) => ({ ...ticker(venue), coin_id: coin })),
+    };
+  });
+  const [anchor] = await db`select * from rwabit.asset where id=${ids[0]}`;
+  const partial = await sharedCex(db, provider, anchor, ids[0]);
+  expect(partial).toMatchObject({ partial: true });
+  expect(partial?.rows.map((r) => r.market.identifier)).toEqual(["a"]);
+  const [other] = await db`select * from rwabit.asset where id=${ids[1]}`;
+  expect(await sharedCex(db, new Provider(db), other, ids[1])).toMatchObject({
+    partial: false,
+    pages: 0,
+  });
+  await db`delete from rwabit.asset where id=any(${db.array(ids)}::text[])`;
 });
 it("assigns five HOT and fifteen WARM routes globally, deduplicates a stock, and preserves the earlier refresh deadline", async () => {
   const { rebalance } = await import("../src/worker/ranking");
@@ -736,7 +809,7 @@ it("assigns five HOT and fifteen WARM routes globally, deduplicates a stock, and
 
 it("keeps the last good listing directory on a failed refresh and atomically installs a valid version", async () => {
   const { refreshDirectory, parseDirectory } =
-    await import("../src/worker/directory"),
+      await import("../src/worker/directory"),
     { activateDirectory, activeDirectory } =
       await import("../src/worker/eligibility");
   const start = Date.now(),
@@ -845,4 +918,382 @@ it("reconciles an existing period without a new opening baseline and charges rol
   await expect(
     new Provider(db).get("/rwas/test/tickers?page=1"),
   ).rejects.toThrow("cooling down");
+});
+
+it("decodes chart review scalars, arrays and objects exactly once from PostgreSQL", async () => {
+  const { cached } = await import("../src/worker/control-cache");
+  for (const [index, value] of [
+    "aggregate",
+    "local",
+    "[]",
+    [[1796810000000, 100]],
+    { prices: [] },
+  ].entries()) {
+    const key = "chart-cache-regression:" + index;
+    const read = vi.fn(async () => value);
+    expect(await cached(db, key, 21600000, read)).toEqual(value);
+    expect(await cached(db, key, 21600000, read)).toEqual(value);
+    expect(read).toHaveBeenCalledOnce();
+  }
+});
+
+it("seeds both mints in one request before deep discovery and resumes beyond page ten", async () => {
+  const { dexMaintenance } = await import("../src/worker/dex");
+  const { getAddressDecoder } = await import("@solana/addresses");
+  const address = (n: number) =>
+    getAddressDecoder().decode(new Uint8Array(32).fill(n));
+  const ids = ["layered-one", "layered-two"];
+  const mints = [address(11), address(12)];
+  // Isolate this discovery workload and restore the seeded jobs afterwards.
+  await db`update rwabit.control set data=data|| '{"stateDue":9007199254740991}'::jsonb where id like 'dex-pool:%'`;
+  for (const [i, id] of ids.entries()) {
+    const token = {
+      id,
+      mint: mints[i],
+      issuer: "xstocks-ecosystem",
+      symbol: "T",
+    };
+    await db`insert into rwabit.asset(id,name,symbol,tokens,verified,due,data) values
+      (${id},${id},'T',${JSON.stringify([token])}::text::jsonb,true,now()+interval '1 day',
+       jsonb_build_object('listing',jsonb_build_object('expires',now()+interval '1 day')))`;
+  }
+  await db`update rwabit.control set data=data||'{"next":9007199254740991}'::jsonb where id like 'dex-job:%' and id not like 'dex-job:layered-%'`;
+  await db`insert into rwabit.control(id,data) values('pool-batch-entitlement','{"limit":50}'::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
+  await db`update rwabit.control set data='{"next":0}'::jsonb where id='dex-category-v1'`;
+  const provider = new Provider(db);
+  const get = vi.spyOn(provider, "get").mockImplementation(async (path) => {
+    if (path.includes("categories/"))
+      return { data: [rawPool(mints[1], "dex", undefined, address(22))] };
+    if (path.includes("tokens/multi/"))
+      return {
+        data: [
+          {
+            id: "solana_" + mints[0],
+            type: "token",
+            attributes: { address: mints[0], coingecko_coin_id: ids[0] },
+            relationships: {
+              top_pools: {
+                data: [{ id: "solana_" + address(21), type: "pool" }],
+              },
+            },
+          },
+        ],
+        included: [rawPool(mints[0], "dex", undefined, address(21))],
+      };
+    if (path.includes("page=10"))
+      return {
+        data: Array.from({ length: 20 }, (_, i) =>
+          rawPool(mints[0], "dex", undefined, address(i + 40)),
+        ),
+      };
+    if (path.includes("page=11"))
+      return { data: [rawPool(mints[0], "dex", undefined, address(61))] };
+    throw Error("Unexpected fixture endpoint");
+  });
+  expect(await dexMaintenance(db, provider)).toMatchObject({
+    operation: "tokens",
+    requested: 2,
+    returned: 1,
+    completed: 0,
+    partial: 1,
+  });
+  const [job] =
+    await db`select id,data from rwabit.control where id like 'dex-job:layered-one:%'`;
+  expect(job.data).toMatchObject({
+    seeded: true,
+    complete: false,
+    discoveryDeferred: true,
+  });
+  expect(
+    await db`select id from rwabit.control where id=${"dex-pool:" + address(21)}`,
+  ).toHaveLength(1);
+  // Mature ranked evidence does not force the individual path.
+  expect(await dexMaintenance(db, provider)).toBe(false);
+  expect(get).toHaveBeenCalledTimes(1);
+  await db`update rwabit.control set at=now(),data='{"page":28,"accepted":0,"next":0}'::jsonb where id='dex-category-v1'`;
+  await db`update rwabit.control set data=data||'{"next":0}'::jsonb where id=${job.id}`;
+  expect(await dexMaintenance(db, provider)).toBe(false);
+  expect(get).toHaveBeenCalledTimes(1);
+  await db`update rwabit.control set data=data||'{"page":10,"next":0}'::jsonb where id=${job.id}`;
+  expect(await dexMaintenance(db, provider)).toMatchObject({
+    operation: "deep",
+    completed: 0,
+  });
+  const [progress] =
+    await db`select data from rwabit.control where id=${job.id}`;
+  expect(progress.data).toMatchObject({ page: 11, complete: false });
+  const restored = new Provider(db);
+  vi.spyOn(restored, "get").mockImplementation(get.getMockImplementation()!);
+  expect(await dexMaintenance(db, restored)).toMatchObject({
+    operation: "deep",
+    completed: 1,
+  });
+  const [complete] =
+    await db`select data from rwabit.control where id=${job.id}`;
+  expect(complete.data).toMatchObject({
+    page: null,
+    complete: true,
+    found: 21,
+  });
+  await db`delete from rwabit.control where id like 'dex-job:layered-%' or (id like 'dex-pool:%' and data->>'asset' like 'layered-%')`;
+  await db`delete from rwabit.asset where id=any(${db.array(ids)}::text[])`;
+});
+
+it("bounds the release probe through Provider and leaves market and discovery state untouched", async () => {
+  const { verifyBatches, verificationLimit } =
+    await import("../src/worker/verify-batches");
+  const { billingPeriod } = await import("../src/worker/schedule");
+  const { poolProof } = await import("../src/worker/dex");
+  const { getAddressDecoder } = await import("@solana/addresses");
+  const { stableMints } = await import("../src/worker/quotes");
+  const address = (n: number) =>
+    getAddressDecoder().decode(new Uint8Array(32).fill(n));
+  const sample = Array.from({ length: 4 }, (_, i) => ({
+    asset: "probe-stock-" + i,
+    token: {
+      id: "probe-token-" + i,
+      mint: address(i + 100),
+      issuer: "xstocks-ecosystem",
+      issuerName: "xStocks",
+      symbol: "TEST",
+    },
+    pool: address(i + 110),
+  }));
+  const captured = new Map<string, ReturnType<typeof rawPool>>();
+  for (const { asset, token, pool } of sample) {
+    const listing = { expires: new Date(Date.now() + 86400000).toISOString() };
+    await db`insert into rwabit.asset(id,name,symbol,data,tokens,verified)
+      values(${asset},${asset},'TEST',${JSON.stringify({ id: asset, listing })}::text::jsonb,
+        ${JSON.stringify([token])}::text::jsonb,true)`;
+    const leg = { kind: "CEX", quoteId: "usd-coin", coin: token.id };
+    await db`insert into rwabit.market(id,asset,mint,venue,data,observed)
+      values(${asset},${asset},${token.mint},'probe-exchange',${JSON.stringify(leg)}::text::jsonb,now())`;
+    const raw = rawPool(
+      token.mint,
+      "probe-dex",
+      stableMints["usd-coin"].mint,
+      pool,
+    );
+    captured.set(pool, raw);
+    const evidence = poolProof(raw, asset, token, "fixture", Date.now());
+    await db`insert into rwabit.control(id,data) values(${"dex-pool:" + pool},${JSON.stringify(evidence)}::text::jsonb)`;
+  }
+  vi.stubEnv("COINGECKO_PRO_API_KEY", "test-only");
+  const period = billingPeriod();
+  await db`delete from rwabit.control where id in ('request-window','tier-plan','backoff','dex-batch-capability')`;
+  await db`insert into rwabit.quota(period,period_end,used,ceiling,rate,checked) values
+    (${period.key},${new Date(period.end).toISOString()}::timestamptz,500,500000,500,now())
+    on conflict(period) do update set used=excluded.used,ceiling=excluded.ceiling,rate=excluded.rate,checked=excluded.checked`;
+  await db`update rwabit.control set data=jsonb_set(data,'{verified}','0') where id like 'dex-pool:%' and data->>'asset' not like 'probe-stock-%'`;
+  const before = () => db`select
+    (select jsonb_agg(to_jsonb(a) order by id) from rwabit.asset a) assets,
+    (select jsonb_agg(to_jsonb(m) order by id) from rwabit.market m) markets,
+    (select jsonb_agg(to_jsonb(c) order by id) from rwabit.control c where id like 'dex-job:%' or id like 'dex-pool:%') discovery`;
+  const saved = await before();
+  const network = vi.fn(async (url: string) => {
+    const u = new URL(url);
+    const path = u.pathname;
+    if (path.includes("/pools/multi/"))
+      return Response.json({
+        data: path
+          .split("/")
+          .at(-1)!
+          .split(",")
+          .map((id) => captured.get(id)),
+      });
+    if (path.includes("/tokens/multi/"))
+      return Response.json({
+        data: path
+          .split("/")
+          .at(-1)!
+          .split(",")
+          .map((mint) => ({
+            id: "solana_" + mint,
+            type: "token",
+            attributes: {
+              address: mint,
+              coingecko_coin_id: sample.find((r) => r.token.mint === mint)
+                ?.token.id,
+            },
+          })),
+      });
+    if (path.includes("/categories/"))
+      return Response.json({ data: [...captured.values()] });
+    const feed = (coin: string) => ({
+      ...ticker("probe-exchange"),
+      coin_id: coin,
+      last_traded_at: new Date().toISOString(),
+    });
+    if (path.includes("/rwas/"))
+      return Response.json({
+        tickers: [feed(sample.find((r) => path.includes(r.asset))!.token.id)],
+      });
+    if (path.includes("/exchanges/"))
+      return Response.json({
+        tickers: u.searchParams.get("coin_ids")!.split(",").map(feed),
+      });
+    throw Error("Unexpected fixture call");
+  });
+  vi.stubGlobal("fetch", network);
+  const quota = () =>
+    db`select used from rwabit.quota where period=${period.key}`;
+  const [opening] = await quota();
+  const capped = await verifyBatches(db, new Provider(db, false, undefined, 2));
+  expect(capped).toMatchObject({
+    attempts: 2,
+    stopped: "Bounded verification request limit",
+  });
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(
+    await db`select id from rwabit.control where id='dex-batch-capability'`,
+  ).toHaveLength(0);
+  const report = await verifyBatches(
+    db,
+    new Provider(db, false, undefined, verificationLimit),
+  );
+  expect(report).toMatchObject({
+    attempts: 8,
+    cex: { equivalentCoverage: true, baselineAttempts: 4, batchAttempts: 1 },
+    dex: { equivalentCoverage: true, mintsReturned: 4, poolsVerified: 4 },
+  });
+  expect(network).toHaveBeenCalledTimes(10);
+  expect((await quota())[0].used).toBe(opening.used + 10);
+  expect(await before()).toEqual(saved);
+  const [capability] =
+    await db`select data-'scope' data from rwabit.control where id='dex-batch-capability'`;
+  expect(capability.data).toEqual({ tokens: 4, pools: 4, category: true });
+});
+
+it("targets fresh onchain trades only where a compatible peer exists and reuses the trade cache", async () => {
+  const { refreshDexTrades } = await import("../src/worker/dex-market");
+  const { legsOf } = await import("../src/worker/normalize");
+  const { pairs } = await import("../src/lib/domain");
+  const { stableMints } = await import("../src/worker/quotes");
+  const token = {
+    id: "token",
+    mint,
+    symbol: "TEST",
+    issuer: "xstocks-ecosystem",
+    issuerName: "xStocks",
+  };
+  let stamp = new Date().toISOString();
+  const dexProof = {
+    ...proof("nvidia", token, "dex", stableMints["usd-coin"].mint, stamp),
+    trades15m: 1,
+  };
+  const cex = legsOf(
+    [{ ...ticker("cex"), last_traded_at: stamp }],
+    "nvidia",
+    [token],
+    { cex: { kind: "CEX" } },
+    stamp,
+    120,
+  );
+  const provider = new Provider(db);
+  const fetch = vi.spyOn(provider, "get").mockImplementation(async () => {
+    stamp = new Date().toISOString();
+    return {
+      data: [
+        {
+          id: "solana_trade_1",
+          type: "trade",
+          attributes: {
+            pool_address: dexProof.pool,
+            pool_dex: dexProof.dex,
+            from_token_address: mint,
+            to_token_address: dexProof.quote,
+            from_token_amount: "1",
+            to_token_amount: "104",
+            price_from_in_usd: "104",
+            price_to_in_usd: "1",
+            is_anomalous: false,
+            block_timestamp: stamp,
+          },
+        },
+      ],
+      meta: { next_cursor: null },
+    };
+  });
+  expect(
+    (
+      await refreshDexTrades(
+        db,
+        provider,
+        "nvidia",
+        [token],
+        [dexProof],
+        [],
+        120,
+      )
+    ).requests,
+  ).toBe(0);
+  expect(
+    (
+      await refreshDexTrades(
+        db,
+        provider,
+        "nvidia",
+        [token],
+        [{ ...dexProof, trades15m: 0, volume: "50000" }],
+        cex,
+        120,
+      )
+    ).requests,
+  ).toBe(0);
+  expect(
+    (
+      await refreshDexTrades(
+        db,
+        provider,
+        "nvidia",
+        [token],
+        [
+          {
+            ...dexProof,
+            stateObserved: Date.now() - 20 * 60000,
+            volume: "50000",
+          },
+        ],
+        cex,
+        120,
+      )
+    ).requests,
+  ).toBe(0);
+  const first = await refreshDexTrades(
+    db,
+    provider,
+    "nvidia",
+    [token],
+    [dexProof],
+    cex,
+    120,
+  );
+  const second = await refreshDexTrades(
+    db,
+    new Provider(db),
+    "nvidia",
+    [token],
+    [dexProof],
+    cex,
+    120,
+  );
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(second.requests).toBe(0);
+  expect(second.legs).toEqual(first.legs);
+  const assetRow = {
+    id: "nvidia",
+    name: "NVIDIA",
+    symbol: "NVDA",
+    image: null,
+    price: null,
+    volume: null,
+    cap: null,
+    change: null,
+    source: null,
+  };
+  expect(pairs(assetRow, first.legs, false)[0]).toMatchObject({
+    spread: "4",
+    low: { kind: "CEX" },
+    high: { kind: "DEX", at: stamp, source: "onchain-trade" },
+  });
 });

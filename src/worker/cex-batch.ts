@@ -2,139 +2,235 @@ import type { Row, Sql } from "postgres";
 import type { Provider } from "./budget";
 import { stagingTicker } from "./normalize";
 import type { Leg, Token } from "../lib/model";
+import { exchangePlan, type MarketJob } from "./batch-plan";
+import { safeReason } from "./errors";
+
 export const batchKey = (coin: string, venue: string, quote: string) =>
   JSON.stringify([coin, venue, quote]);
 export function batchCoverage(legs: Leg[], tokens: Token[]) {
-  if (
-    !legs.length ||
-    legs.some((l) => l.kind !== "CEX") ||
-    tokens.some((t) => !legs.some((l) => l.coin === t.id))
-  )
-    return null;
+  const cex = legs.filter((l) => l.kind === "CEX");
+  if (!cex.length) return null;
   return {
-    venues: [...new Set(legs.map((l) => l.venue))].sort(),
-    keys: legs.map((l) => batchKey(l.coin, l.venue, l.quoteId!)).sort(),
-    depthKeys: legs
+    venues: [...new Set(cex.map((l) => l.venue))].sort(),
+    keys: cex.map((l) => batchKey(l.coin, l.venue, l.quoteId!)).sort(),
+    depthKeys: cex
       .filter((l) => l.up !== null && l.down !== null)
       .map((l) => batchKey(l.coin, l.venue, l.quoteId!)),
     coins: tokens.map((t) => t.id).sort(),
   };
 }
+
+type Ticker = NonNullable<ReturnType<typeof stagingTicker>>;
 type Packet = {
-  rows: unknown[];
+  rows: Ticker[];
+  times: string[];
   observed: string;
   fingerprint: string;
   pages: number;
   partial: boolean;
   shared: true;
+  diagnostics?: Record<string, number>;
 };
+function marketJob(
+  row: Row,
+  fingerprint = row.schedule?.fingerprint,
+): MarketJob | null {
+  const coverage = row.schedule?.batchCoverage;
+  if (
+    !fingerprint ||
+    !coverage?.venues?.length ||
+    !coverage?.keys?.length ||
+    !coverage?.coins?.length ||
+    coverage.coins.length > 40
+  )
+    return null;
+  return {
+    id: row.id,
+    coverage,
+    fingerprint,
+    baseline: Math.max(1, Number(row.schedule.fullPages) || 1),
+  };
+}
 export async function sharedCex(
   db: Sql,
   p: Provider,
   row: Row,
   fingerprint: string,
+  planEnabled = true,
 ) {
   const key = "cex-batch:" + row.id;
   const [saved] =
-    await db`select data from rwabit.control where id=${key} and at>now()-interval '55 seconds'`;
+    await db`select data from rwabit.control where id=${key} and at>now()-interval '90 seconds'`;
   if (
     saved?.data.fingerprint === fingerprint &&
     Date.parse(saved.data.observed) > new Date(row.scanned ?? 0).getTime()
   )
-    return saved.data as Packet;
-  const coverage = row.schedule?.batchCoverage;
-  if (
-    !coverage ||
-    row.partial ||
-    !coverage.venues.length ||
-    coverage.venues.length > 4 ||
-    Date.now() - Number(row.schedule.fullAt) > 600000
-  )
+    return { ...saved.data, diagnostics: undefined } as Packet;
+  // A due asset-wide audit already supplies its CEX observations. Keep that
+  // independent deadline from causing an otherwise redundant batch request.
+  if (!planEnabled) return null;
+  const anchor = marketJob(row, fingerprint);
+  if (!anchor || Date.now() - Number(row.schedule.fullAt) >= 30 * 60000)
     return null;
-  const scope = "cex-batch-hold:" + JSON.stringify(coverage.venues);
-  const [hold] =
-    await db`select 1 from rwabit.control where id=${scope} and at>now()-interval '10 minutes'`;
-  if (hold) return null;
-  async function cooldown() {
-    await db`insert into rwabit.control(id,data) values(${scope},'true') on conflict(id) do update set at=now()`;
-    return null;
-  }
-  const others =
-    await db`select a.id,a.tokens,a.schedule from rwabit.eligible_asset a where id<>${row.id} and due<=now() and not partial and schedule->'batchCoverage'->'venues'=${JSON.stringify(coverage.venues)}::text::jsonb and (schedule->>'fullAt')::bigint>${Date.now() - 600000} and not exists(select 1 from rwabit.control where id=concat('cex-batch:',a.id) and at>now()-interval '55 seconds') order by due limit 11`;
-  const group = [row, ...others],
-    coins = [
-      ...new Set<string>(group.flatMap((r) => r.schedule.batchCoverage.coins)),
-    ];
-  if (
-    coins.length > 40 ||
-    group.length <= coverage.venues.length ||
-    coins.length !==
-      group.reduce((n, r) => n + r.schedule.batchCoverage.coins.length, 0)
-  )
-    return null;
-  const observed = new Date().toISOString(),
-    rows: NonNullable<ReturnType<typeof stagingTicker>>[] = [];
-  let pages = 0;
-  for (const venue of coverage.venues) {
-    for (let page = 1; ; page++) {
-      if (pages + 1 >= group.length) return cooldown();
-      const body = (await p.get(
-        "/exchanges/" +
-          encodeURIComponent(venue) +
-          "/tickers?coin_ids=" +
-          encodeURIComponent(coins.join(",")) +
-          "&depth=true&order=base_target&page=" +
-          page,
-      )) as { tickers?: unknown[] };
-      pages++;
-      if (!Array.isArray(body.tickers)) return cooldown();
-      for (const raw of body.tickers) {
-        const t = stagingTicker(raw);
-        if (!t || t.market.identifier !== venue || !coins.includes(t.coin_id))
-          return cooldown();
-        rows.push(t);
+  const others = await db`select a.id,a.schedule from rwabit.eligible_asset a
+    where id<>${row.id} and due<=now()+least(45,greatest(5,coalesce((schedule->>'interval')::int,60)/10))*interval '1 second'
+    and mapped>now()-interval '7 days' and (schedule->>'fullAt')::bigint>${Date.now() - 30 * 60000}
+    and schedule->'batchCoverage' is not null
+    and (not exists(select 1 from rwabit.control p where p.id like 'dex-pool:%' and p.data->>'asset'=a.id
+       and (p.data->>'verified')::bigint>extract(epoch from now()-interval '7 days')*1000)
+      or (schedule->'dexTicker'->>'reuseUntil')::bigint>extract(epoch from greatest(now(),a.due))*1000)
+    and not exists(select 1 from rwabit.control
+       where id=concat('cex-batch:',a.id) and at>now()-interval '90 seconds')
+    order by due,tier,id limit 31`;
+  const plan = exchangePlan(
+    anchor,
+    others.flatMap((r) => marketJob(r) ?? []),
+  );
+  if (!plan) return null;
+  const observed = new Date().toISOString();
+  const results = new Map<
+    string,
+    { complete: boolean; rows: { ticker: Ticker; observed: string }[] }
+  >();
+  let pages = 0,
+    failures = 0,
+    stop = false;
+  for (const request of plan.requests) {
+    if (stop) break;
+    const listing: NonNullable<ReturnType<typeof results.get>> = {
+      complete: false,
+      rows: [],
+    };
+    results.set(request.venue, listing);
+    const signatures = new Set<string>();
+    for (let page = 1; pages + 1 < plan.baseline; page++) {
+      try {
+        pages++;
+        const body = (await p.get(
+          "/exchanges/" +
+            encodeURIComponent(request.venue) +
+            "/tickers?coin_ids=" +
+            encodeURIComponent(request.coins.join(",")) +
+            "&depth=true&order=base_target&page=" +
+            page,
+        )) as { tickers?: unknown[] };
+        if (!Array.isArray(body.tickers) || body.tickers.length > 100) break;
+        const sig = JSON.stringify(body.tickers);
+        if (signatures.has(sig)) break;
+        signatures.add(sig);
+        const time = new Date().toISOString();
+        let malformed = false;
+        for (const raw of body.tickers) {
+          const ticker = stagingTicker(raw);
+          if (
+            !ticker ||
+            ticker.market.identifier !== request.venue ||
+            !request.coins.includes(ticker.coin_id)
+          ) {
+            malformed = true;
+            continue;
+          }
+          listing.rows.push({ ticker, observed: time });
+        }
+        if (malformed) break;
+        if (body.tickers.length < 100) {
+          listing.complete = true;
+          break;
+        }
+      } catch (error) {
+        failures++;
+        const reason = safeReason(error);
+        if (p.blocked || reason === "Worker lease lost") throw error;
+        stop = [
+          "Provider HTTP 429",
+          "Rate window full",
+          "Provider cooling down",
+          "Account credit ceiling reached",
+          "Quota unavailable or reserved",
+        ].includes(reason);
+        break;
       }
-      if (body.tickers.length < 100) break;
     }
   }
-  const packets = new Map<string, Packet>();
-  for (const r of group) {
-    const set = r.schedule.batchCoverage;
-    const slice = rows.filter((t) => set.coins.includes(t.coin_id));
-    const got = new Set(
-      slice.map((t) =>
-        batchKey(t.coin_id, t.market.identifier, t.target_coin_id ?? ""),
-      ),
-    );
+  const packets: { id: string; data: Packet }[] = [];
+  let satisfied = 0,
+    satisfiedBaseline = 0,
+    expected = 0,
+    returned = 0,
+    discovered = 0;
+  for (const job of plan.jobs) {
+    const { coins, keys, depthKeys, venues } = job.coverage;
+    const slice = venues
+      .flatMap((v) => results.get(v)?.rows ?? [])
+      .filter(({ ticker }) => coins.includes(ticker.coin_id));
+    const keyOf = ({ ticker }: (typeof slice)[number]) =>
+      batchKey(
+        ticker.coin_id,
+        ticker.market.identifier,
+        ticker.target_coin_id ?? "",
+      );
+    const got = new Set(slice.map(keyOf));
     const depth = new Set(
       slice
         .filter(
-          (t) =>
+          ({ ticker: t }) =>
             t.cost_to_move_up_usd != null && t.cost_to_move_down_usd != null,
         )
-        .map((t) =>
-          batchKey(t.coin_id, t.market.identifier, t.target_coin_id ?? ""),
-        ),
+        .map(keyOf),
     );
-    if ((set.depthKeys ?? []).some((k: string) => !depth.has(k))) continue;
-    if (!set.keys.every((k: string) => got.has(k))) continue;
-    const fp = r.id === row.id ? fingerprint : r.schedule.fingerprint;
-    if (fp)
-      packets.set(r.id, {
-        observed,
-        rows: slice,
-        fingerprint: fp,
-        pages: r.id === row.id ? pages : 0,
-        partial: false,
-        shared: true,
-      });
+    const covered = keys.filter(
+      (k) => got.has(k) && (!depthKeys?.includes(k) || depth.has(k)),
+    ).length;
+    expected += keys.length;
+    returned += covered;
+    discovered += [...got].filter((key) => !keys.includes(key)).length;
+    const partial =
+      covered < keys.length || venues.some((v) => !results.get(v)?.complete);
+    if (!partial) {
+      satisfied++;
+      satisfiedBaseline += job.baseline;
+    }
+    const packet: Packet = {
+      observed,
+      fingerprint: job.fingerprint,
+      rows: slice.map((r) => r.ticker),
+      times: slice.map((r) => r.observed),
+      pages: job.id === row.id ? pages : 0,
+      partial,
+      shared: true,
+    };
+    if (slice.length || job.id === row.id)
+      packets.push({ id: "cex-batch:" + job.id, data: packet });
   }
+  const diagnostics = {
+    cexBatchRequests: pages,
+    cexExpected: expected,
+    cexReturned: returned,
+    cexMissing: expected - returned,
+    cexNewKeys: discovered,
+    cexAvoided: satisfiedBaseline - pages,
+    cexFailures: failures,
+    dbBatchOperations: 1,
+  };
   await db.begin(async (tx) => {
     await p.verifyLease(tx);
-    for (const [id, packet] of packets)
-      await tx`insert into rwabit.control(id,data) values(${"cex-batch:" + id},${JSON.stringify(packet)}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
-    await tx`insert into rwabit.control(id,data) values('cex-last-batch',${JSON.stringify({ assets: group.length, satisfied: packets.size, requests: pages, estimatedAvoided: packets.size - pages })}::text::jsonb) on conflict(id) do update set at=now(),data=excluded.data`;
+    const records = [
+      ...packets,
+      {
+        id: "cex-last-batch",
+        data: {
+          assets: plan.jobs.length,
+          satisfied,
+          requests: pages,
+          estimatedAvoided: diagnostics.cexAvoided,
+          ...diagnostics,
+        },
+      },
+    ];
+    await tx`insert into rwabit.control(id,data)
+       select id,data from jsonb_to_recordset(${JSON.stringify(records)}::text::jsonb) as v(id text,data jsonb)
+       on conflict(id) do update set data=excluded.data,at=now()`;
   });
-  if (packets.size < group.length) await cooldown();
-  return packets.get(row.id) ?? null;
+  const current = packets.find((packet) => packet.id === key)!;
+  return { ...current.data, diagnostics };
 }

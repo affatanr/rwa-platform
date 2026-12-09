@@ -1,5 +1,7 @@
 // Offline only. A diagnostic fold never creates a production identity.
 import { readFileSync, writeFileSync } from "node:fs";
+import { exchangePlan, type MarketJob } from "../src/worker/batch-plan";
+import { batchKey } from "../src/worker/cex-batch";
 import { tokensOf } from "../src/worker/normalize";
 import { listing } from "../src/worker/eligibility";
 import { stableMints, venueFamily } from "../src/worker/quotes";
@@ -82,6 +84,10 @@ const stats = {
     p.includes("/pools"),
   ).length,
 };
+const cexInventory = new Map<
+  string,
+  { coins: Set<string>; venues: Set<string>; keys: Set<string> }
+>();
 const hints = new Set<string>(),
   rawMatches = new Set<string>(),
   directions: Record<string, number> = {};
@@ -144,6 +150,18 @@ for (const [path, body] of Object.entries(responses)) {
     const age =
       Date.parse(source.fetchedAt[path]) - Date.parse(t.last_traded_at);
     if (!(age >= -30000 && age <= 900000)) continue;
+    if (!dex) {
+      const stock = stocks.get(id)!;
+      const entry = cexInventory.get(stock) ?? {
+        coins: new Set<string>(),
+        venues: new Set<string>(),
+        keys: new Set<string>(),
+      };
+      entry.coins.add(id);
+      entry.venues.add(t.market.identifier);
+      entry.keys.add(batchKey(id, t.market.identifier, quote[0]));
+      cexInventory.set(stock, entry);
+    }
     markets.set(t.target_coin_id + "|" + venueFamily(t.market.identifier), t);
   }
   const rows = [...markets.values()];
@@ -173,11 +191,61 @@ for (const [path, body] of Object.entries(responses)) {
     }
 }
 stats.matchedCoinIds = rawMatches.size;
+// The archive lacks exchange-level response pages. Reuse the same accepted
+// market keys in both plans and report lower-bound request projections.
+const jobs: MarketJob[] = [...cexInventory].map(([id, market]) => ({
+  id,
+  fingerprint: id,
+  baseline: 1,
+  coverage: {
+    coins: [...market.coins],
+    venues: [...market.venues].sort(),
+    keys: [...market.keys],
+  },
+}));
+function replayBatches(legacy: boolean) {
+  const queued = [...jobs];
+  let projectedRequests = 0,
+    sharedAssets = 0;
+  while (queued.length) {
+    const anchor = queued.shift()!;
+    const candidates = queued
+      .slice(0, legacy ? 11 : 31)
+      .filter(
+        (j) =>
+          !legacy ||
+          j.coverage.venues.join("|") === anchor.coverage.venues.join("|"),
+      );
+    const plan =
+      legacy && anchor.coverage.venues.length > 4
+        ? null
+        : exchangePlan(anchor, candidates);
+    if (!plan) {
+      projectedRequests++;
+      continue;
+    }
+    projectedRequests += plan.requests.length;
+    sharedAssets += plan.jobs.length;
+    const consumed = new Set(plan.jobs.map((j) => j.id));
+    for (let i = queued.length - 1; i >= 0; i--)
+      if (consumed.has(queued[i].id)) queued.splice(i, 1);
+  }
+  return { projectedRequests, sharedAssets };
+}
 console.log(
   JSON.stringify(
     {
       stats,
       backfillPriorityCoins: hints.size,
+      exchangePlanningReplay: {
+        assumption:
+          "All archived stocks due at once; one page per source; no exchange batch responses archived",
+        stocks: jobs.length,
+        sameMarketKeys: jobs.reduce((n, j) => n + j.coverage.keys.length, 0),
+        individual: jobs.length,
+        legacySameVenueSet: replayBatches(true),
+        heterogeneous: replayBatches(false),
+      },
       hypotheticalDirections: directions,
       rankedAssetCounts: Object.fromEntries(
         [false, true].map((includeDEX) => {

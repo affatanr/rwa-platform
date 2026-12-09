@@ -62,13 +62,14 @@ export function listing(
 }
 // These issuer product families issue listed-stock representations. A new family
 // requires a product review. Cross-issuer economic equivalence is reviewed separately.
+const products: Record<string, RegExp> = {
+  "xstocks-ecosystem": /\bxstock\b/i,
+  "ondo-tokenized-assets": /\(ondo tokenized(?: stock)?\)/i,
+  "securitize-ecosystem": /\(securitize tokenized stock\)/i,
+  "backpack-securities-ecosystem": /\(backpack securities\)/i,
+};
+export const supportedIssuers = Object.keys(products);
 export function eligibleProduct(issuer: string, id: string, name: string) {
   if (excluded.test([issuer, id, name].join(" "))) return false;
-  const products: Record<string, RegExp> = {
-    "xstocks-ecosystem": /\bxstock\b/i,
-    "ondo-tokenized-assets": /\(ondo tokenized(?: stock)?\)/i,
-    "securitize-ecosystem": /\(securitize tokenized stock\)/i,
-    "backpack-securities-ecosystem": /\(backpack securities\)/i,
-  };
   return Object.hasOwn(products, issuer) && products[issuer].test(name);
 }

@@ -100,3 +100,20 @@ For local verification, run the following commands with ingestion disabled for t
 The local build and screenshots are available for review. The public repository, hosted URL, demo video of up to three minutes and submission remain operator steps. The sponsor lists a 1–15 December build window and complimentary Analyst access through 31 December 2026. Confirm the exact submission cutoff and account expiry with the sponsor before publishing. [Hackathon requirements](https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data)
 
 [Observed API coverage and consumption](docs/API-VERIFICATION.md) · [Product requirements](docs/PRODUCT.md) · [Database operations](docs/SUPABASE.md)
+
+## v0.2.1 operations
+
+The batch-first planner and compact Scanner controls passed offline verification. On 9 December an approved live probe matched six fresh MEXC markets in one request and confirmed 50-address token and pool batches. The probe used nine credits. See the recorded baseline, model assumptions and screenshots in the [v0.2.1 report](docs/V0.2.1-PROGRESS.md). Use the existing database schema and local settings.
+
+After explicit approval for paid verification, run the bounded sample with the continuous worker stopped.
+
+```bash
+npm run db:check
+npm run worker:status
+INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker -- --verify-batches
+npm run worker:status
+```
+
+The sample allows up to 14 requests including account reconciliation. It compares individual and exchange tickers for the same venue and checks category, token and pool endpoint support. It records verified batch capacity and uses normal accounting. Start the continuous worker only with separate approval.
+
+For an explicitly approved DEX discovery comparison, run `INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker -- --verify-dex-optimization` while the worker lease is free. The command caps the sample at 12 CoinGecko attempts, including quota reconciliation. It compares category, exact-mint batch, quote-side pool filter and individual discovery, checks verified trades, and leaves market and discovery records untouched.
