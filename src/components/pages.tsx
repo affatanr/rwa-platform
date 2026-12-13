@@ -24,6 +24,7 @@ import { LegLine } from "./scanner";
 import { useWallet } from "./wallet";
 import { Chart } from "./charts";
 import { estimate, money, pct } from "@/lib/money";
+import type { IssuerPage } from "@/lib/cross-types";
 import type { AssetRow, Leg, Page, Pair, Point, Token } from "@/lib/model";
 function Heading({
   title,
@@ -287,6 +288,50 @@ function RouteLinks({ items }: { items: Pair[] }) {
     </div>
   );
 }
+function RelatedIssuers({ id }: { id: string }) {
+  const asset = encodeURIComponent(id);
+  const { data, isLoading, isError } = useRead<IssuerPage>(
+    "opportunities?asset=" + asset + "&mode=issuer",
+  );
+  if (isLoading) return <p role="status">Loading issuer comparisons…</p>;
+  if (isError || !data?.items.length)
+    return (
+      <div className="listing">
+        <span>
+          {isError
+            ? "Issuer comparisons are temporarily unavailable."
+            : "No fresh comparison across two issuers in the same quote."}
+        </span>
+        <Link className="external" href={"/cross-issuer/" + asset}>
+          View products and history <ChevronRight size={14} />
+        </Link>
+      </div>
+    );
+  return (
+    <>
+      {data.items.map((row) => (
+        <div className="relatedIssuer" key={row.id}>
+          <div>
+            <LegLine l={row.low} issuer native />
+            <LegLine l={row.high} issuer native />
+          </div>
+          <Link
+            className="external"
+            href={"/cross-issuer/" + asset + "?quote=" + row.low.quoteId}
+          >
+            {row.low.quote} discrepancy · {pct(row.spread)}{" "}
+            <ChevronRight size={14} />
+          </Link>
+        </div>
+      ))}
+      <small>
+        Indicative, unnormalized token prices. Different issuer products are not
+        interchangeable.
+      </small>
+    </>
+  );
+}
+
 export function AssetDetail({ id }: { id: string }) {
   const r = useRead<AssetRow & { markets: Leg[] }>(
     "assets/" + encodeURIComponent(id),
@@ -412,7 +457,9 @@ export function AssetDetail({ id }: { id: string }) {
             </button>
           ))}
         </div>
-        {mode !== "exchange" ? (
+        {mode === "issuer" ? (
+          <RelatedIssuers id={id} />
+        ) : mode !== "exchange" ? (
           <p className="muted">Coming soon</p>
         ) : related.data?.items.length ? (
           <RouteLinks items={related.data.items} />

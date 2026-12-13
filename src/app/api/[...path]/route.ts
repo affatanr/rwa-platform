@@ -14,6 +14,13 @@ import {
   history,
   aggregate,
 } from "@/db/reads";
+import type { IssuerDetail } from "@/lib/cross-types";
+import {
+  currentIssuerDetail,
+  issuerDetail,
+  issuerSeries,
+  issuerPage,
+} from "@/db/cross-issuer";
 import { coverageSchema } from "@/db/readiness";
 import { cacheTTL, meter } from "@/db/egress";
 import { sql } from "@/db/client";
@@ -74,7 +81,9 @@ function pendingRead(path: string[], params: URLSearchParams) {
       return NextResponse.json({ ...state, items: [] }, { headers });
   }
   if (
-    (kind === "assets" || kind === "opportunities") &&
+    (kind === "assets" ||
+      kind === "opportunities" ||
+      kind === "cross-issuer") &&
     id &&
     (!part || part === "history")
   )
@@ -107,6 +116,12 @@ async function lookup(path: string[], p: URLSearchParams) {
   if (kind === "quotes" && !id)
     return sql()`select distinct data->>'quoteId' as id,data->>'quote' as symbol from ${independentMarkets()} im order by 2,1`;
   if (kind === "venues" && !id) return venues();
+  if (kind === "cross-issuer" && id)
+    return !part
+      ? issuerDetail(id)
+      : part === "history"
+        ? issuerSeries(id, p.get("quote"), p.get("range"))
+        : null;
   if (kind === "opportunities")
     return !id
       ? opportunities(p)
@@ -188,7 +203,19 @@ export async function GET(
   let entry = cache.get(key);
   try {
     if ((await coverage()) === "pending") return pendingRead(path, p);
-    if (!entry || entry.until < Date.now()) {
+    // The scanner shares one metered market read across every filter. Avoid a
+    // second result cache that could preserve an expired trade or count it twice.
+    if (
+      path.length === 1 &&
+      path[0] === "opportunities" &&
+      p.get("mode") === "issuer"
+    )
+      return NextResponse.json(await issuerPage(p, meter), {
+        headers: { "X-RWAbit-Coverage": "ready", "Cache-Control": "no-store" },
+      });
+    const detail = path.length === 2 && path[0] === "cross-issuer";
+    const hit = entry && entry.until >= Date.now();
+    if (!entry || !hit) {
       if (cache.size >= 400) cache.delete(cache.keys().next().value!);
       entry = {
         until:
@@ -205,14 +232,19 @@ export async function GET(
       };
       cache.set(key, entry);
     }
-    const result = await entry.value;
+    const stored = await entry.value;
+    const result =
+      hit && detail && stored
+        ? currentIssuerDetail(stored as IssuerDetail)
+        : stored;
     return NextResponse.json(result ?? { error: "Unavailable or expired" }, {
       status: result == null ? 404 : 200,
       headers: {
         "X-RWAbit-Coverage": "ready",
-        "Cache-Control": privateRead
-          ? "private, no-store"
-          : "public, max-age=10, s-maxage=15",
+        "Cache-Control":
+          privateRead || detail
+            ? "private, no-store"
+            : "public, max-age=10, s-maxage=15",
       },
     });
   } catch {

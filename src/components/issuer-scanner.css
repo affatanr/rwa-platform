@@ -1,0 +1,70 @@
+.issuerTable th[data-column],
+.issuerTable th:nth-child(4) {
+  text-align: right;
+}
+.issuerTable .leg + .sr-only + .leg {
+  margin-top: 7px;
+}
+
+/* Keep the scanner's native table layout. Let longer labels wrap before
+   they can push the last columns outside the desktop container. */
+@media (min-width: 900px) {
+  .issuerTable :is(th, td) {
+    white-space: normal;
+    padding-inline: clamp(3px, 1.6vw - 14px, 8px);
+  }
+  .issuerTable .thButton {
+    gap: 3px;
+    text-align: inherit;
+  }
+  .issuerTable .assetName > span {
+    min-width: 50px;
+  }
+  .issuerTable .leg > span,
+  .issuerTable .assetName small {
+    overflow-wrap: anywhere;
+  }
+  .issuerTable .leg strong {
+    flex-shrink: 0;
+    text-align: right;
+  }
+  .issuerTable .assetName img,
+  .issuerTable .venueInitial,
+  .issuerTable .tile {
+    flex-shrink: 0;
+  }
+  .issuerTable [data-column="trend"] svg {
+    margin-left: auto;
+  }
+}
+
+@media (min-width: 900px) and (max-width: 1120px) {
+  .issuerTable .thButton {
+    flex-wrap: wrap;
+    justify-content: end;
+  }
+  .issuerTable .leg strong {
+    flex-shrink: 1;
+  }
+  .issuerTable .pairCell,
+  .issuerTable .leg {
+    min-width: 174px;
+  }
+}
+
+.issuerChoices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.issuerChoices legend {
+  padding-inline: 4px;
+}
+.issuerChoices small {
+  color: var(--muted);
+}

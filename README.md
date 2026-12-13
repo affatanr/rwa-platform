@@ -6,9 +6,17 @@ RWAbit compares observed spot prices for tokenized stocks with verified Solana m
 
 ![Historical RWAbit stock catalog replay in dark mode](docs/images/catalog.png)
 
+## Cross-Issuer · v0.3
+
+Open [Cross-Issuer](http://localhost:3000/?mode=issuer) for the largest observed percentage difference per listed equity and canonical quote. Filters apply before selection. Different issuers can trade on the same venue. Prices retain their reported token units. Share equivalence is unverified and a difference does not establish a tradable profit.
+
+Select a comparison or use **Assets → stock → Related comparisons → Cross-Issuer** for every mapped product, market status and recorded history. Switch USDC and USDT separately. Use **7d** to inspect retained history when the worker has stopped.
+
+`INGEST_ENABLED=false npm run inventory:cross-issuer` reads the designated database in a read-only transaction and writes the ignored file `.local/cross-issuer-research-inventory.json`. It separates observed markets, proof-only pools, registry metadata and possible ticker endpoints. Keep this research snapshot local.
+
 ## Run locally
 
-Use WSL with Node 24.23.0 and the npm version from that installation. The dedicated database has the foundation and coverage migrations. The first live run populated verified observations. Version 0.2 uses those same tables and views. A stopped worker can serve retained observations while current routes expire.
+Use WSL with Node 24.23.0 and the npm version from that installation. The dedicated database has the foundation and coverage migrations. The first live run populated verified observations. Version 0.3 uses those same tables and views. A stopped worker can serve retained observations while current routes expire.
 
 ```bash
 nvm use

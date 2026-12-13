@@ -792,9 +792,23 @@ async function scanAsset(
       await tx`delete from rwabit.control where id=${key}`;
 
     if (legs.length) {
+      // A later provider snapshot can contain an older trade. Preserve a
+      // still-usable newer trade with its original observation time. Always
+      // accept flag changes and new pool bindings. Market IDs already bind
+      // asset, product, mint, venue and quote.
       await tx`insert into rwabit.market(id,asset,mint,venue,data,observed)
  select l->>'id',${a.id},l->>'mint',l->>'venue',l,(l->>'observed')::timestamptz from jsonb_array_elements(${tag(legs)}::text::jsonb) l
- on conflict(id) do update set data=excluded.data,observed=excluded.observed where market.observed<=excluded.observed`;
+ on conflict(id) do update set data=excluded.data,observed=excluded.observed where market.observed<=excluded.observed
+ and not coalesce(
+   market.data->>'flag'='false' and excluded.data->>'flag'='false'
+   and market.data->>'issuer'=excluded.data->>'issuer'
+   and market.data->>'kind'=excluded.data->>'kind'
+   and (market.data->>'pool') is not distinct from (excluded.data->>'pool')
+   and (market.data->>'at')::timestamptz>(excluded.data->>'at')::timestamptz
+   and (market.data->>'at')::timestamptz between now()-interval '15 minutes' and now()+interval '30 seconds'
+   and market.observed>=now()-greatest(300,2*(market.data->>'interval')::int)*interval '1 second'
+   and coalesce((market.data->>'fetched')::timestamptz<=now()+interval '30 seconds',true),
+ false)`;
       const fresh = legs.filter((l) => usable(l));
       if (!health.pauseHistory && fresh.length)
         await tx`insert into rwabit.sample(market,at,price)

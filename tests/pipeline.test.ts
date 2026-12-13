@@ -206,6 +206,11 @@ it("persists a full scan atomically, pages once and serves filters/history witho
 
   expect(chartCalls).toBeGreaterThan(0);
 
+  // A later packet carries a slightly older CEX trade. Do not replace the
+  // newer trade or renew its original worker observation timestamp.
+  const newer = new Date(Date.parse(now) + 1000).toISOString();
+  const [original] =
+    await db`update rwabit.market set data=jsonb_set(data,'{at}',to_jsonb(${newer}::text)) where venue='cex' returning data,observed`;
   price = "98";
   await db`update rwabit.asset set due=now()`;
 
@@ -226,6 +231,9 @@ it("persists a full scan atomically, pages once and serves filters/history witho
   }
 
   expect((await route(id))?.closed).toBeTruthy();
+  expect(
+    (await db`select data,observed from rwabit.market where venue='cex'`)[0],
+  ).toEqual(original);
   expect(await db`select * from rwabit.sample`).toHaveLength(2);
 });
 it("enforces verified reads for legacy assets and links, quote selection and warnings independent of unknown volume", async () => {
@@ -1296,4 +1304,136 @@ it("targets fresh onchain trades only where a compatible peer exists and reuses 
     low: { kind: "CEX" },
     high: { kind: "DEX", at: stamp, source: "onchain-trade" },
   });
+});
+
+it("serves cross-issuer scans, details and retained prices without provider requests or scheduling writes", async () => {
+  const { stock, tokens } = await import("./issuer-fixture");
+  const { issuerPage, issuerDetail, issuerSeries, currentIssuerDetail } =
+    await import("../src/db/cross-issuer");
+  const network = vi.fn();
+  vi.stubGlobal("fetch", network);
+  // This suite uses only the in-memory PostgreSQL socket. Keep all fixture
+  // identities unique across earlier tests and exercise real DEX proof reads.
+  await db`update rwabit.asset set verified=false`;
+  await db`insert into rwabit.asset(id,name,symbol,data,verified,tokens,partial,schedule,tier) values(${stock.id},${stock.name},${stock.symbol},${JSON.stringify({ listing: stock.listing })}::text::jsonb,true,${JSON.stringify(tokens)}::text::jsonb,false,'{"assigned":true}',1)`;
+  const dexProof = proof(
+    stock.id,
+    tokens[0],
+    "delta",
+    ticker("dex").target,
+    new Date().toISOString(),
+  );
+  await db`insert into rwabit.control(id,data) values('dex-pool:cross-fixture',${JSON.stringify(dexProof)}::text::jsonb)`;
+  for (const m of stock.markets) {
+    const l = m.kind === "DEX" ? { ...m, pool: dexProof.pool } : m;
+    await db`insert into rwabit.market(id,asset,mint,venue,data,observed) values(${l.id},${stock.id},${l.mint},${l.venue},${JSON.stringify(l)}::text::jsonb,${l.observed})`;
+    await db`insert into rwabit.sample(market,at,price) values(${l.id},${l.at},${l.nativePrice})`;
+  }
+  const start = Date.now();
+  const expiring = new Date(start - 295000).toISOString();
+  await db`update rwabit.market set observed=${expiring},data=jsonb_set(data,'{observed}',to_jsonb(${expiring}::text)) where id='market-1'`;
+  const baseline =
+    await db`select tier,schedule,due from rwabit.asset where id=${stock.id}`;
+  const before = statements;
+  const meter = vi.fn();
+  const [first, filtered] = await Promise.all([
+    issuerPage(new URLSearchParams(), meter),
+    issuerPage(new URLSearchParams("groups=DEX"), meter),
+  ]);
+  expect(statements - before).toBe(1);
+  expect(meter).toHaveBeenCalledOnce();
+  const withHistory = await issuerPage(new URLSearchParams("history=1"), meter);
+  expect(withHistory.items[0].trend?.[0]).toBeCloseTo((100 * 3) / 102);
+  expect(withHistory.items[0].sampledMs).toBeNull();
+  await issuerPage(new URLSearchParams("history=1&minSpread=1"), meter);
+  expect(meter).toHaveBeenCalledTimes(2);
+  expect(statements - before).toBe(2);
+  expect(first.items[0]).toMatchObject({
+    assetTier: "WARM",
+    difference: "3",
+    high: { kind: "DEX" },
+  });
+  expect(filtered.items[0]).toMatchObject({
+    difference: "2",
+    low: { venue: "alpha" },
+    high: { venue: "alpha" },
+  });
+  const clock = vi.spyOn(Date, "now");
+  try {
+    const scoped = new URLSearchParams("asset=example");
+    clock.mockReturnValue(start + 6000);
+    expect((await issuerPage(scoped, meter)).total).toBe(0);
+    expect(meter).toHaveBeenCalledTimes(2); // expires even inside the cache lifetime
+    const renewed = new Date(start + 7000).toISOString();
+    await db`update rwabit.market set observed=${renewed},data=jsonb_set(data,'{observed}',to_jsonb(${renewed}::text)) where id='market-1'`;
+    clock.mockReturnValue(start + 15000);
+    expect((await issuerPage(scoped, meter)).items[0]).toMatchObject({
+      asset: stock.id,
+      issuerCount: 2,
+      registeredIssuerCount: 3,
+      marketCount: 3,
+    });
+    expect(
+      (await issuerPage(new URLSearchParams("asset=other"), meter)).total,
+    ).toBe(0);
+    expect(meter).toHaveBeenCalledTimes(3);
+  } finally {
+    clock.mockRestore();
+  }
+  const cached = (await issuerDetail(stock.id))!;
+  expect(cached.tokens).toHaveLength(3);
+  expect(cached.comparisons).toHaveLength(1);
+  const expired = currentIssuerDetail(cached, start + 310000);
+  expect(expired?.comparisons).toHaveLength(0);
+  expect(expired?.markets.every((m) => m.status === "Stale")).toBe(true);
+  expect(cached.markets.every((m) => m.status === "Current")).toBe(true);
+  expect(
+    (await issuerSeries(stock.id, "usd-coin", "1h"))?.points[0].discrepancy
+      ?.high,
+  ).toContain("Delta");
+  expect((await issuerSeries(stock.id, "tether", "7d"))?.points).toHaveLength(
+    0,
+  );
+  await db`delete from rwabit.control where id='dex-pool:cross-fixture'`;
+  expect((await issuerDetail(stock.id))?.markets).toHaveLength(2);
+  expect(
+    (await issuerSeries(stock.id, "usd-coin", "7d"))?.points[0].discrepancy
+      ?.spread,
+  ).toBe("2");
+  expect(
+    await db`select tier,schedule,due from rwabit.asset where id=${stock.id}`,
+  ).toEqual(baseline);
+  expect(
+    await db`select id from rwabit.route where asset=${stock.id}`,
+  ).toHaveLength(0);
+  // Two quote groups, only USDC has consecutive aligned closes. Duration
+  // sorting puts missing history last even when the other spread is higher.
+  for (const m of stock.markets.slice(0, 2)) {
+    const next = {
+      ...m,
+      id: m.id + "-usdt",
+      quote: "USDT",
+      quoteId: "tether",
+      nativePrice: m.id === "market-1" ? "110" : "100",
+    };
+    await db`insert into rwabit.market(id,asset,mint,venue,data,observed) values(${next.id},${stock.id},${next.mint},${next.venue},${JSON.stringify(next)}::text::jsonb,${next.observed})`;
+    await db`insert into rwabit.sample(market,at,price) values(${m.id},${new Date(Date.parse(m.at) - 300000).toISOString()},${m.nativePrice})`;
+  }
+  const later = vi.spyOn(Date, "now").mockReturnValue(start + 35000);
+  try {
+    for (const dir of ["asc", "desc"]) {
+      const sorted = await issuerPage(
+        new URLSearchParams("sort=sampled&dir=" + dir),
+      );
+      expect(sorted.items.map((r) => [r.low.quote, r.sampledMs])).toEqual([
+        ["USDC", 300000],
+        ["USDT", null],
+      ]);
+    }
+  } finally {
+    later.mockRestore();
+  }
+  await db`update rwabit.asset set name='Example Class B' where id=${stock.id}`;
+  expect(await issuerDetail(stock.id)).toBeNull();
+  expect(network).not.toHaveBeenCalled();
 });

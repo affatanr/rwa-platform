@@ -82,7 +82,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <Layers size={14} />
             Solana mainnet
           </span>
-          <span>Indicative last-trade prices · USD</span>
+          <span>Indicative last-trade prices</span>
           <a
             href="https://www.coingecko.com/en/api"
             rel="noreferrer"

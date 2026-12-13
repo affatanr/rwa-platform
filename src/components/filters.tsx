@@ -8,6 +8,7 @@ export const defaults = {
   exclude: [] as string[],
   groups: [] as string[],
   priority: "",
+  direction: "",
   issuer: "",
   quote: "",
   hideLow: false,
@@ -53,7 +54,11 @@ export function FilterPanel({
   set,
   quotes,
   venues,
+  mode = "exchange",
+  issuers = [],
 }: {
+  mode?: "exchange" | "issuer";
+  issuers?: { id: string; name: string }[];
   f: Filters;
   set: (v: Filters) => void;
   venues: Venue[];
@@ -198,66 +203,125 @@ export function FilterPanel({
             ))}
           </select>
         </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={f.hideLow}
-            onChange={(e) => change("hideLow", e.target.checked)}
-          />
-          Hide low-volume routes
-        </label>
-        <label className="field">
-          Priority
-          <select
-            value={f.priority}
-            onChange={(e) => change("priority", e.target.value)}
-          >
-            <option value="">All priorities</option>
-            {["HOT", "WARM", "COLD"].map((t) => (
-              <option key={t}>{t}</option>
+        {mode === "exchange" && (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={f.hideLow}
+                onChange={(e) => change("hideLow", e.target.checked)}
+              />
+              Hide low-volume routes
+            </label>
+            <label className="field">
+              Priority
+              <select
+                value={f.priority}
+                onChange={(e) => change("priority", e.target.value)}
+              >
+                <option value="">All priorities</option>
+                {["HOT", "WARM", "COLD"].map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
+        {mode === "issuer" ? (
+          <fieldset className="issuerChoices">
+            <legend>Issuers</legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={!f.issuer}
+                onChange={() => change("issuer", "")}
+              />
+              All issuers
+            </label>
+            {issuers.map((issuer) => (
+              <label key={issuer.id}>
+                <input
+                  type="checkbox"
+                  checked={!f.issuer || f.issuer.split(",").includes(issuer.id)}
+                  onChange={() => {
+                    const selected = new Set(
+                      f.issuer
+                        ? f.issuer.split(",")
+                        : issuers.map((item) => item.id),
+                    );
+                    if (selected.has(issuer.id)) selected.delete(issuer.id);
+                    else selected.add(issuer.id);
+                    change(
+                      "issuer",
+                      selected.size === issuers.length
+                        ? ""
+                        : [...selected].join(","),
+                    );
+                  }}
+                />
+                {issuer.name}
+              </label>
             ))}
-          </select>
-        </label>
-        <label className="field">
-          Issuer
-          <select
-            value={f.issuer}
-            onChange={(e) => change("issuer", e.target.value)}
-          >
-            <IssuerOptions />
-          </select>
-        </label>
+            <small>Select at least two issuers to compare.</small>
+          </fieldset>
+        ) : (
+          <label className="field">
+            Issuer
+            <select
+              value={f.issuer}
+              onChange={(e) => change("issuer", e.target.value)}
+            >
+              <IssuerOptions />
+            </select>
+          </label>
+        )}
         {(
           [
-            ["minSpread", "Min. spread (%)"],
-            ["minVolume", "Min. volume ($)"],
-            ["minDepth", "Min. depth ($)"],
+            [
+              "minSpread",
+              mode === "issuer" ? "Min. discrepancy (%)" : "Min. spread (%)",
+            ],
+            [
+              "minVolume",
+              mode === "issuer" ? "Min. 24h volume ($)" : "Min. volume ($)",
+            ],
+            [
+              "minDepth",
+              mode === "issuer" ? "Min. 2% depth ($)" : "Min. depth ($)",
+            ],
             ["minDuration", "Min. duration (min)"],
             ["age", "Max. trade age (min)"],
           ] as const
-        ).map(([key, label]) => (
-          <label className="field" key={key}>
-            {label}
-            <input
-              type="number"
-              min="0"
-              step="any"
-              value={f[key]}
-              onChange={(e) => change(key, e.target.value)}
-            />
+        )
+          .filter(
+            ([key]) =>
+              mode !== "issuer" || !["minDuration", "age"].includes(key),
+          )
+          .map(([key, label]) => (
+            <label className="field" key={key}>
+              {label}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={f[key]}
+                onChange={(e) => change(key, e.target.value)}
+              />
+            </label>
+          ))}
+        {mode === "exchange" && (
+          <label className="field">
+            Status
+            <select
+              value={f.status}
+              onChange={(e) => change("status", e.target.value)}
+            >
+              <option value="current">Current</option>
+              <option value="stale">Stale</option>
+              <option value="closed">Closed</option>
+            </select>
           </label>
-        ))}
-        <label className="field">
-          Status
-          <select
-            value={f.status}
-            onChange={(e) => change("status", e.target.value)}
-          >
-            <option value="current">Current</option>
-            <option value="stale">Stale</option>
-            <option value="closed">Closed</option>
-          </select>
-        </label>
+        )}
       </div>
       <button className="textBtn" onClick={() => set({ ...defaults })}>
         Reset filters

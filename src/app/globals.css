@@ -728,6 +728,27 @@ footer a {
   justify-content: flex-start;
   flex-wrap: wrap;
 }
+.relatedIssuer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 28px;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.relatedIssuer > div {
+  flex: 1 1 360px;
+  max-width: 540px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.relatedIssuer .leg {
+  flex-wrap: wrap;
+}
+.relatedIssuer + small {
+  display: block;
+  margin-top: 12px;
+}
 .listing > small,
 .listing > .positive {
   margin-left: auto;

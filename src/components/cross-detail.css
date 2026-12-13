@@ -1,0 +1,281 @@
+.crossDetail .panelTitle {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.crossProducts {
+  margin-top: 12px;
+}
+.crossProduct,
+.crossPriceScale {
+  display: grid;
+  grid-template-columns: minmax(180px, 21%) minmax(0, 1fr) minmax(180px, 20%);
+  align-items: center;
+  column-gap: 24px;
+}
+.crossProduct {
+  padding: 15px 0;
+  border-top: 1px solid var(--line);
+}
+.crossIssuerLabel > b {
+  display: flex;
+  align-items: center;
+  font-size: 15px;
+}
+.issuerDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 7px;
+  flex-shrink: 0;
+}
+.crossIssuerLabel small,
+.crossDetail td small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.crossIssuerLabel .external {
+  font-size: inherit;
+}
+.crossRangeValue {
+  grid-column: 3;
+  text-align: right;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.crossTrack {
+  position: relative;
+  height: 4px;
+  background: var(--line);
+  border-radius: 4px;
+}
+.crossSegment,
+.crossMarker {
+  position: absolute;
+  top: 50%;
+  background: currentColor;
+}
+.crossSegment {
+  height: 7px;
+  transform: translateY(-50%);
+  border-radius: 4px;
+}
+.crossMarker {
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+.crossSelectedPrice {
+  width: 12px;
+  height: 12px;
+  border: 3px solid currentColor;
+  background: var(--surface);
+}
+.crossSelectedPrice > span {
+  position: absolute;
+  left: 50%;
+  top: 11px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.crossPriceScale {
+  padding: 6px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.crossPriceScale > div {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+}
+.crossPriceScale span:only-child {
+  margin: auto;
+}
+.crossResult {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+.crossResult > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+.crossResult small,
+.crossResult span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.crossResult b {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.crossObserved :is(th, td) {
+  white-space: normal;
+  padding: 11px 8px;
+  overflow-wrap: anywhere;
+}
+.crossObserved th {
+  overflow-wrap: normal;
+}
+.crossObserved table {
+  min-width: 840px;
+}
+.crossObserved td.numeric {
+  font-variant-numeric: tabular-nums;
+}
+.crossObserved :is(th, td):nth-child(3) {
+  width: 15%;
+}
+.crossObserved th:nth-child(n + 3):nth-child(-n + 6) {
+  text-align: right;
+}
+.crossObserved .external {
+  white-space: normal;
+}
+.crossMarketFilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+.crossMarketFilters label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.crossMarketFilters select {
+  max-width: 220px;
+}
+.crossSort {
+  display: inline;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: inherit;
+}
+.crossDepthHelp {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 4px;
+  cursor: help;
+}
+.crossDepthHelp > span {
+  display: none;
+}
+.crossDepthHelp:hover > span,
+.crossDepthHelp:focus > span {
+  display: block;
+  position: absolute;
+  top: 20px;
+  right: 0;
+  width: 230px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  color: var(--text);
+  white-space: normal;
+  font-size: 12px;
+  font-weight: normal;
+  z-index: 4;
+}
+.crossVenue {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.crossVenue img {
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.crossDetail .crossWarning {
+  color: var(--orange);
+}
+.crossExtremum {
+  font-weight: 600;
+}
+.crossInactiveMarket {
+  background: var(--soft);
+}
+.crossMarketNote {
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.crossHistory .btn[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--orange);
+  border-color: var(--orange);
+}
+.crossHistory .chartTip {
+  min-height: 3.2em;
+  line-height: 1.5;
+}
+.crossHistory > h2 {
+  padding-top: 20px;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 750px) {
+  .crossProduct {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px 8px;
+    padding-block: 12px;
+    overflow-wrap: anywhere;
+  }
+  .crossIssuerLabel > b {
+    font-size: 14px;
+  }
+  .crossRangeValue {
+    grid-area: 1 / 2;
+    font-size: 13px;
+  }
+  .crossTrack {
+    grid-column: 1 / -1;
+    margin: 0 14px 20px;
+  }
+  .crossPriceScale {
+    display: block;
+    padding-inline: 14px;
+  }
+  .crossResult {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+  .crossResult > div {
+    padding: 10px;
+    gap: 5px;
+  }
+  .crossResult b {
+    font-size: 16px;
+  }
+  .crossResult > div:last-child {
+    grid-column: 1 / -1;
+  }
+  .crossDetail .panelTitle {
+    align-items: flex-start;
+  }
+  .crossMarketFilters label {
+    flex-wrap: wrap;
+  }
+  .crossMarketFilters select {
+    max-width: 180px;
+  }
+}

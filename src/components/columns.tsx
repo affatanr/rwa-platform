@@ -11,12 +11,14 @@ import {
 
 export function ColumnPicker({
   columns,
+  defaults,
   enabled,
   order,
   setEnabled,
   setOrder,
 }: {
   columns: readonly (readonly [string, string])[];
+  defaults?: string[];
   enabled: string[];
   order: string[];
   setEnabled: (value: string[]) => void;
@@ -55,7 +57,7 @@ export function ColumnPicker({
               className="icon"
               aria-label="Reset columns"
               onClick={() => {
-                setEnabled(columns.map(([id]) => id));
+                setEnabled(defaults ?? columns.map(([id]) => id));
                 setOrder(columns.map(([id]) => id));
               }}
             >
@@ -63,7 +65,9 @@ export function ColumnPicker({
             </button>
           </div>
           <p className="columnHint">
-            Asset, Pair / Route and Spread stay visible.
+            {columns.some(([id]) => id === "marketCount")
+              ? "Asset, issuer comparison, discrepancy and details stay visible."
+              : "Asset, Pair / Route and Spread stay visible."}
           </p>
           {["Monitoring", "Market Data"].map((group) => (
             <section key={group}>
@@ -75,6 +79,7 @@ export function ColumnPicker({
                       "priority",
                       "next",
                       "duration",
+                      "sampled",
                       "updated",
                       "trend",
                     ].includes(id)

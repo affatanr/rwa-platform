@@ -176,7 +176,7 @@ for (const width of [1440, 1024, 390])
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.getByRole("button", { name: "Cross-Issuer" }).click();
-    await expect(page.getByText(/Coming soon/i).first()).toBeVisible();
+    await expect(page.locator(".notice")).toContainText("unnormalized");
     await page.getByRole("button", { name: "TradFi vs DeFi" }).click();
     await expect(page.getByText(/Coming soon/i).first()).toBeVisible();
     expect(errors).toEqual([]);
