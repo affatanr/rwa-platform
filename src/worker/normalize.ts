@@ -357,8 +357,7 @@ export function legsOf(
       token.id,
       token.mint,
       t.market.identifier,
-      "v2",
-      quote.id,
+      ...(proof ? ["v3", quote.id, proof.pool] : ["v2", quote.id]),
     );
     const nonneg = (x: unknown) => (Number(x) >= 0 ? number(x) : null);
     const leg: Leg = {

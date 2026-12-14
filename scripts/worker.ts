@@ -1,3 +1,5 @@
+import { liveWorker } from "../src/worker/live";
+import { stockWindow } from "../src/worker/alpaca";
 import { connect, identity } from "../src/db/client";
 import { coverageSchema } from "../src/db/readiness";
 import { Provider } from "../src/worker/budget";
@@ -42,12 +44,15 @@ async function main() {
   const url = process.env.WORKER_DATABASE_URL || process.env.DATABASE_URL;
   let databaseStatements = 0;
   const db = connect(url, () => databaseStatements++);
+  const shutdown = new AbortController();
   let stopping = false;
   process.once("SIGINT", () => {
     stopping = true;
+    shutdown.abort();
   });
   process.once("SIGTERM", () => {
     stopping = true;
+    shutdown.abort();
   });
   try {
     const target = await identity(url, db);
@@ -97,9 +102,10 @@ async function main() {
       }
       const restoredClaims = await restoreClaims(db);
       const startedAt = Date.now();
-      await db`insert into rwabit.control(id,data) values('worker-runtime',jsonb_build_object('startedAt',now(),'heartbeatAt',now(),'restarts',0,'restoredClaims',${restoredClaims}::int,'processingMs',0,'idleMs',0,'uptimeMs',0)) on conflict(id) do update set data=(rwabit.control.data-'stoppedAt')||jsonb_build_object('startedAt',now(),'heartbeatAt',now(),'restarts',coalesce((rwabit.control.data->>'restarts')::int,0)+1,'restoredClaims',coalesce((rwabit.control.data->>'restoredClaims')::int,0)+${restoredClaims}::int,'processingMs',0,'idleMs',0,'uptimeMs',0),at=now()`;
+      await db`insert into rwabit.control(id,data) values('worker-runtime',jsonb_build_object('startedAt',now(),'heartbeatAt',now(),'restarts',0,'restoredClaims',${restoredClaims}::int,'processingMs',0,'idleMs',0,'uptimeMs',0)) on conflict(id) do update set data=(rwabit.control.data-'stoppedAt'-'alpaca'-'databaseStatements'-'completedCycles')||jsonb_build_object('startedAt',now(),'heartbeatAt',now(),'restarts',coalesce((rwabit.control.data->>'restarts')::int,0)+1,'restoredClaims',coalesce((rwabit.control.data->>'restoredClaims')::int,0)+${restoredClaims}::int,'processingMs',0,'idleMs',0,'uptimeMs',0),at=now()`;
       await announceDiscovery(db);
       const p = new Provider(db, smoke, r.pid);
+
       let scans = 0,
         failures = 0,
         processingMs = 0,
@@ -110,7 +116,7 @@ async function main() {
         if (now - lastHeartbeat < 10000) return;
         await db`update rwabit.control set data=data||jsonb_build_object('heartbeatAt',now(),
           'uptimeMs',${now - startedAt}::bigint,'processingMs',${processingMs}::bigint,'idleMs',${idleMs}::bigint,
-          'databaseStatements',${databaseStatements - workStartStatements}::bigint,'completedCycles',${scans}::bigint)
+          'alpaca',${JSON.stringify(stockWindow.stats())}::text::jsonb,'databaseStatements',${databaseStatements - workStartStatements}::bigint,'completedCycles',${scans}::bigint)
           where id='worker-runtime'`;
         lastHeartbeat = now;
       }
@@ -124,11 +130,20 @@ async function main() {
           );
           return;
         }
+        if (!smoke) {
+          await liveWorker(db, p, shutdown.signal, async (busy, completed) => {
+            scans = completed;
+            processingMs = busy;
+            idleMs = Math.max(0, Date.now() - startedAt - busy);
+            await heartbeat(Date.now());
+          });
+          return;
+        }
         do {
           const cycleStarted = Date.now();
           try {
             const oldAttempts = p.attempts;
-            const ran = await cycle(db, p, !smoke);
+            const ran = await cycle(db, p);
             const cycleDuration = Date.now() - cycleStarted;
             processingMs += cycleDuration;
             if (smoke && !ran && oldAttempts === p.attempts) break;
@@ -163,7 +178,7 @@ async function main() {
       } finally {
         const elapsedMs = Date.now() - startedAt;
         await db`update rwabit.control set data=data||jsonb_build_object('stoppedAt',now(),'heartbeatAt',now(),'uptimeMs',${elapsedMs}::bigint,'processingMs',${processingMs}::bigint,'idleMs',${idleMs}::bigint,
-          'databaseStatements',${databaseStatements - workStartStatements}::bigint,'completedCycles',${scans}::bigint) where id='worker-runtime'`;
+          'alpaca',${JSON.stringify(stockWindow.stats())}::text::jsonb,'databaseStatements',${databaseStatements - workStartStatements}::bigint,'completedCycles',${scans}::bigint) where id='worker-runtime'`;
         if (restoredClaims) await recordMinute(db, { restoredClaims });
         console.log({ upstreamAttempts: p.attempts, completedScans: scans });
         await pinned`select pg_advisory_unlock(7340023)`;

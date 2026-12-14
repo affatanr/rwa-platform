@@ -44,11 +44,11 @@ SQL Editor manual check:
 ```sql
 SELECT pg_size_pretty(pg_database_size(current_database())) AS database_size;
 ```
-Official references in docs/SOURCES.md. The package has not connected to your project; Codex must validate actual connection and migration results.
+Official references in docs/SOURCES.md. Verify each target with `npm run db:check` before startup. On fresh hosts install the project CA as described in [deployment](DEPLOYMENT.md#4-configure-server-only-environment).
 
 ## Optional Supabase agent tooling (v3)
 See `docs/LOCAL-TOOLING.md` for the local PostgreSQL skill and project-scoped Supabase MCP. The MCP is read-only with `docs,database,debugging`; it is separate from the runtime connection. Use it to inspect schema, size and advisors, never to create migrations, change account settings, provision resources or retrieve secrets. Its absence does not prevent Drizzle migration and runtime work. Verify scope matches the intended development project before tool use. The Data API remains disabled, and no Supabase client API key is required. Optional `TEST_DATABASE_URL` is only for an explicitly isolated database; do not set it to DATABASE_URL.
 
-Migration 0001 is additive and awaits explicit approval for the hosted database. The tier activity journal is private with RLS and bounded 30-day cleanup. Existing observations remain stored. Public reads use the verified asset, market and route views. Legacy observations lacking matching or listing evidence are excluded from these views. Keep the application processes on compatible versions when applying this migration.
+The dedicated hosted database has migrations 0000 and 0001. The 2026-12-14 read-only check matched both Drizzle journal timestamps and SQL hashes. v0.4 needs no new migration. The tier activity journal is private with RLS and bounded 30-day cleanup. Existing observations remain stored. Public reads use the verified asset, market and route views. Legacy observations lacking matching or listing evidence are excluded from these views. Keep the application processes on compatible versions when applying this migration.
 
 The read API recognizes the foundation-only state by checking catalog metadata for the complete foundation and the absence of coverage views, verification column and activity table. This path returns empty collections with an explicit pending-coverage status. It issues only a cached metadata read, skips egress writes and wallet RPC, and never reads legacy data as verified. Mixed or unavailable schemas still fail closed. Active and maintenance-only workers wait for the coverage schema before scheduling database work or reserving provider requests.

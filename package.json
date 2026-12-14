@@ -1,6 +1,6 @@
 {
   "name": "rwabit",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "engines": {
     "node": ">=24.23.0 <25",
@@ -16,6 +16,7 @@
     "test:e2e": "playwright test",
     "worker": "tsx --env-file-if-exists=.env scripts/worker.ts",
     "audit:coverage": "tsx scripts/audit.ts",
+    "tradfi:check": "node --env-file-if-exists=.env --import tsx scripts/tradfi-check.ts",
     "worker:activity": "tsx --env-file-if-exists=.env scripts/db.ts activity",
     "worker:status": "tsx --env-file-if-exists=.env scripts/db.ts status",
     "db:check": "tsx --env-file-if-exists=.env scripts/db.ts check",

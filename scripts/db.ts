@@ -1,3 +1,4 @@
+import { diagnosticTarget } from "./read-target";
 import { connect, identity } from "../src/db/client";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
@@ -8,7 +9,10 @@ async function main() {
   const action = process.argv[2];
   const url =
     (action === "migrate" && process.env.DATABASE_MIGRATION_URL) ||
-    process.env.DATABASE_URL;
+    (["check", "status", "activity"].includes(action)
+      ? diagnosticTarget()
+      : process.env.DATABASE_URL);
+  if (!url) throw Error("Database configuration missing");
   const db = connect(url);
   try {
     const report = await identity(url, db);
@@ -63,11 +67,30 @@ async function main() {
   }
 }
 main().catch((e) => {
+  const messages = new Map([
+    [
+      "Database configuration missing",
+      "DATABASE_URL is missing or empty. Check for duplicate entries in .env.",
+    ],
+    [
+      "Database target cannot be verified",
+      "Database project reference or target mismatch.",
+    ],
+    [
+      "Unexpected database identity",
+      "Read-only database identity check failed.",
+    ],
+    [
+      "Incomplete coverage schema",
+      "Incomplete coverage schema. Check applied migrations.",
+    ],
+  ]);
   console.error(
     "Database operation stopped.",
-    /^[A-Z0-9_]{2,32}$/.test(e.code)
-      ? e.code
-      : "Verification or operation failed",
+    messages.get(e?.message) ??
+      (/^[A-Z0-9_]{2,32}$/.test(e.code)
+        ? e.code
+        : "Verification or operation failed"),
   );
   process.exitCode = 1;
 });

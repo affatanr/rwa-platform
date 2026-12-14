@@ -55,13 +55,35 @@ const parse = (data: unknown[] = [raw], proofs: PoolProof[] = [proof]) =>
   tradesOf(body(data), asset, token, proofs, observed, 120);
 
 describe("verified onchain token trades", () => {
+  it("keeps different proven pools on one venue for the same token and quote", () => {
+    const other = {
+      ...proof,
+      pool: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    };
+    const result = parse(
+      [raw, row({ pool_address: other.pool }, "solana_test-trade-2")],
+      [proof, other],
+    );
+    expect(new Set(result.legs.map((l) => l.id)).size).toBe(2);
+    expect(new Set(result.legs.map((l) => l.pool))).toEqual(
+      new Set([proof.pool, other.pool]),
+    );
+  });
   it("uses executed amounts, actual stock USD price and proof pool volume", () => {
     const result = parse();
     expect(result.partial).toBe(false);
     expect(result.hints).toEqual([]);
     expect(result.legs).toHaveLength(1);
     expect(result.legs[0]).toMatchObject({
-      id: idFor(asset, token.id, token.mint, proof.dex, "v2", "usd-coin"),
+      id: idFor(
+        asset,
+        token.id,
+        token.mint,
+        proof.dex,
+        "v3",
+        "usd-coin",
+        proof.pool,
+      ),
       source: "onchain-trade",
       asset,
       coin: token.id,

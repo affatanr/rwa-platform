@@ -129,7 +129,7 @@ for (const width of [1440, 970, 390])
       await page.goto("/?mode=issuer");
       await expect(page.locator("tbody tr")).toHaveCount(1);
       await expect(page.locator(".metrics")).toContainText("2.94%");
-      await expect(page.getByRole("note")).toContainText("not interchangeable");
+      await expect(page.getByRole("note")).toHaveCount(0);
       const fits = async () => {
         expect(
           await page

@@ -1,32 +1,42 @@
 
-> rwabit@0.2.1 worker:status
+> rwabit@0.4.0 worker:status
 > tsx --env-file-if-exists=.env scripts/db.ts status
 
 Identity verified {
   matches: true,
   readOnly: true,
-  sizeMB: 31.061683,
+  sizeMB: 32.315059,
   unrelatedObjects: false
 }
 {
-  "asOf": "2026-12-09T20:00:07.970Z",
+  "asOf": "2026-12-14T11:00:28.596Z",
+  "tradfi": {
+    "enabled": true,
+    "displayApproved": true,
+    "publicDisplayEnabled": true,
+    "lastFailure": null,
+    "credentialsPresent": true,
+    "nextCheck": "2026-12-14T11:00:19.643Z",
+    "failures": 0,
+    "lastHistoryCheck": "2026-12-14T10:58:09.590Z"
+  },
   "mode": "DEX Backfill",
   "dexBackfill": {
-    "mappings": 885,
+    "mappings": 886,
     "ambiguous": 0,
-    "completed": 454,
-    "pending": 431,
-    "targeted_deferred": 387,
+    "completed": 456,
+    "pending": 430,
+    "targeted_deferred": 420,
     "retry": 0,
-    "verified_pools": 427,
+    "verified_pools": 523,
     "jobs": {
-      "jobs": 885,
-      "complete": 454,
-      "with_reason": 733,
+      "jobs": 886,
+      "complete": 456,
+      "with_reason": 742,
       "ambiguous": 0,
       "quote_rejected": 0,
       "identity_rejected": 0,
-      "retry_or_rejected": 733
+      "retry_or_rejected": 742
     },
     "category": {
       "next": 1796821233169,
@@ -77,29 +87,20 @@ Identity verified {
     "firstCompletedAt": null,
     "aliases": [
       {
-        "reason": "unsupported quote",
-        "cached_decisions": 116
-      },
-      {
-        "reason": "no verified pool",
-        "cached_decisions": 73
-      },
-      {
         "reason": "conflicting or ambiguous alias",
-        "cached_decisions": 16
+        "cached_decisions": 1
       },
       {
         "reason": "verified",
-        "cached_decisions": 39
+        "cached_decisions": 78
       }
     ],
     "lastPoolBatch": {
-      "partial": 0,
-      "returned": 4,
+      "rejected": 18,
+      "returned": 2,
       "completed": 0,
-      "operation": "pools",
-      "requested": 4,
-      "discovered": 0
+      "operation": "deep",
+      "requested": 20
     }
   },
   "coverage": {
@@ -111,124 +112,65 @@ Identity verified {
       },
       {
         "kind": "DEX",
-        "unique_markets": 51,
+        "unique_markets": 96,
         "unique_venues": 7
       }
     ],
-    "routes": [
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
-        "priority": "COLD",
-        "current_routes": 265,
-        "unique_assets": 18
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
-        "priority": "HOT",
-        "current_routes": 5,
-        "unique_assets": 1
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
-        "priority": "WARM",
-        "current_routes": 15,
-        "unique_assets": 5
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "DEX",
-        "priority": "COLD",
-        "current_routes": 1,
-        "unique_assets": 1
-      }
-    ],
+    "routes": [],
     "comparisonEvidence": [
       {
         "lower_kind": "CEX",
         "higher_kind": "CEX",
-        "reason": "below_threshold",
-        "candidate_pairs": 295
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
-        "reason": "observation_time",
-        "candidate_pairs": 64
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
-        "reason": "passes_freshness_and_spread",
-        "candidate_pairs": 284
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
         "reason": "provider_flagged",
-        "candidate_pairs": 43
-      },
-      {
-        "lower_kind": "CEX",
-        "higher_kind": "CEX",
-        "reason": "trade_skew",
-        "candidate_pairs": 27
+        "candidate_pairs": 50
       },
       {
         "lower_kind": "CEX",
         "higher_kind": "CEX",
         "reason": "trade_time",
-        "candidate_pairs": 49
+        "candidate_pairs": 712
       },
       {
         "lower_kind": "CEX",
         "higher_kind": "DEX",
-        "reason": "passes_freshness_and_spread",
-        "candidate_pairs": 1
-      },
-      {
-        "lower_kind": "DEX",
-        "higher_kind": "CEX",
         "reason": "trade_time",
         "candidate_pairs": 7
       },
       {
         "lower_kind": "DEX",
-        "higher_kind": "DEX",
-        "reason": "below_threshold",
-        "candidate_pairs": 7
+        "higher_kind": "CEX",
+        "reason": "provider_flagged",
+        "candidate_pairs": 11
       },
       {
         "lower_kind": "DEX",
-        "higher_kind": "DEX",
-        "reason": "provider_flagged",
+        "higher_kind": "CEX",
+        "reason": "trade_time",
         "candidate_pairs": 3
       },
       {
         "lower_kind": "DEX",
         "higher_kind": "DEX",
-        "reason": "trade_skew",
-        "candidate_pairs": 8
+        "reason": "provider_flagged",
+        "candidate_pairs": 10
       },
       {
         "lower_kind": "DEX",
         "higher_kind": "DEX",
         "reason": "trade_time",
-        "candidate_pairs": 2
+        "candidate_pairs": 24
       }
     ],
     "directions": [
       {
         "lower": "CEX",
         "higher": "CEX",
-        "currentRoutes": 285
+        "currentRoutes": 0
       },
       {
         "lower": "CEX",
         "higher": "DEX",
-        "currentRoutes": 1
+        "currentRoutes": 0
       },
       {
         "lower": "DEX",
@@ -242,25 +184,30 @@ Identity verified {
       }
     ]
   },
-  "listingDirectory": null,
+  "listingDirectory": {
+    "ok": true,
+    "asOf": "2026-12-11",
+    "source": "Nasdaq Trader",
+    "retryAt": 1797172971679
+  },
   "catalog": {
-    "issuerDirectoryAt": "2026-12-09T12:14:43.376Z",
+    "issuerDirectoryAt": "2026-12-13T15:41:25.762Z",
     "retry": null
   },
   "sources": {
     "periodAttempts": {
-      "key": 25,
-      "chart": 341,
-      "metadata": 310,
-      "poolBatch": 176,
+      "key": 38,
+      "chart": 638,
+      "metadata": 422,
+      "poolBatch": 349,
       "poolFilter": 1,
-      "rwaTickers": 3746,
-      "tokenBatch": 25,
+      "rwaTickers": 5685,
+      "tokenBatch": 31,
       "coinTickers": 1237,
       "poolCategory": 31,
-      "exchangeBatch": 45,
-      "poolDiscovery": 1000,
-      "dexTokenTrades": 33
+      "exchangeBatch": 47,
+      "poolDiscovery": 1266,
+      "dexTokenTrades": 178
     },
     "lastExchangeBatch": {
       "assets": 3,
@@ -276,8 +223,8 @@ Identity verified {
       "estimatedAvoided": 1,
       "dbBatchOperations": 1
     },
-    "shared_scans": 19,
-    "charged_batch_pages": 44
+    "shared_scans": 21,
+    "charged_batch_pages": 46
   },
   "rate": {
     "confirmed": 500,
@@ -286,13 +233,13 @@ Identity verified {
   "workerLeaseHeld": true,
   "ingestionFlag": true,
   "initialDiscovery": {
-    "candidates": 980,
-    "inspected": 980,
+    "candidates": 979,
+    "inspected": 979,
     "pending": 0,
-    "verified_solana": 677,
-    "without_product": 303,
+    "verified_solana": 678,
+    "without_product": 301,
     "without_comparable": 633,
-    "awaiting_retry": 0,
+    "awaiting_retry": 1,
     "unresolved_initial": 0,
     "percent": 100,
     "firstPassCompletedAt": "2026-12-06T18:06:21.930Z",
@@ -300,11 +247,11 @@ Identity verified {
     "estimateBasis": "Queue complete"
   },
   "queue": {
-    "backlog": 14,
+    "backlog": 82,
     "tiers": [
       {
         "name": "Unassigned / no eligible product",
-        "assets": 303,
+        "assets": 301,
         "due": 0,
         "overdue_by_full_interval": 0,
         "tier": -1,
@@ -316,59 +263,51 @@ Identity verified {
       },
       {
         "name": "HOT",
-        "assets": 1,
-        "due": 1,
+        "assets": 0,
+        "due": 0,
         "overdue_by_full_interval": 0,
-        "tier": 0,
-        "earliest_due": "2026-12-09T20:00:04.777Z",
-        "average_lateness_seconds": "3",
-        "maximum_lateness_seconds": "3",
         "targetIntervalSeconds": 60,
         "effectiveIntervalSeconds": 60
       },
       {
         "name": "WARM",
-        "assets": 4,
+        "assets": 0,
         "due": 0,
         "overdue_by_full_interval": 0,
-        "tier": 1,
-        "earliest_due": "2026-12-09T20:00:47.470Z",
-        "average_lateness_seconds": null,
-        "maximum_lateness_seconds": null,
         "targetIntervalSeconds": 120,
         "effectiveIntervalSeconds": 120
       },
       {
         "name": "COLD",
-        "assets": 39,
-        "due": 13,
-        "overdue_by_full_interval": 0,
+        "assets": 45,
+        "due": 45,
+        "overdue_by_full_interval": 45,
         "tier": 2,
-        "earliest_due": "2026-12-09T19:56:06.806Z",
-        "average_lateness_seconds": "104",
-        "maximum_lateness_seconds": "241",
+        "earliest_due": "2026-12-14T09:36:38.371Z",
+        "average_lateness_seconds": "4341",
+        "maximum_lateness_seconds": "5030",
         "targetIntervalSeconds": null,
-        "effectiveIntervalSeconds": 472
+        "effectiveIntervalSeconds": 748
       },
       {
         "name": "ULTRA COLD",
-        "assets": 72,
-        "due": 0,
-        "overdue_by_full_interval": 0,
+        "assets": 85,
+        "due": 37,
+        "overdue_by_full_interval": 37,
         "tier": 3,
-        "earliest_due": "2026-12-09T23:05:16.976Z",
-        "average_lateness_seconds": null,
-        "maximum_lateness_seconds": null,
+        "earliest_due": "2026-12-13T16:57:42.325Z",
+        "average_lateness_seconds": "64517",
+        "maximum_lateness_seconds": "64966",
         "targetIntervalSeconds": 21600,
         "effectiveIntervalSeconds": 21600
       },
       {
         "name": "DORMANT",
-        "assets": 561,
+        "assets": 548,
         "due": 0,
         "overdue_by_full_interval": 0,
         "tier": 4,
-        "earliest_due": "2026-12-10T00:29:18.060Z",
+        "earliest_due": "2026-12-18T11:55:04.088Z",
         "average_lateness_seconds": null,
         "maximum_lateness_seconds": null,
         "targetIntervalSeconds": 1209600,
@@ -378,35 +317,35 @@ Identity verified {
   },
   "throughput": {
     "runtime": {
-      "idleMs": 75037,
-      "restarts": 2,
-      "uptimeMs": 549398,
-      "startedAt": "2026-12-09T19:50:52.035451+00:00",
-      "heartbeatAt": "2026-12-09T20:00:01.436438+00:00",
-      "processingMs": 468951,
-      "restoredClaims": 0,
-      "completedCycles": 69,
-      "databaseStatements": 3773
+      "idleMs": 0,
+      "restarts": 11,
+      "uptimeMs": 416776,
+      "startedAt": "2026-12-14T10:53:05.960412+00:00",
+      "heartbeatAt": "2026-12-14T11:00:03.124739+00:00",
+      "processingMs": 412679,
+      "restoredClaims": 3,
+      "completedCycles": 35,
+      "databaseStatements": 2171
     },
     "windowMinutes": 15,
-    "successfulScansPerMinute": 4.47,
-    "apiAttemptsLastMinute": 7,
+    "successfulScansPerMinute": 2.27,
+    "apiAttemptsLastMinute": 5,
     "actualJobs": {
-      "jobs": 67,
+      "jobs": 35,
       "firstStarts": 0,
-      "measuredStarts": 67,
-      "onTimeJobs": 11,
-      "measuredPriorityStarts": 19,
-      "priorityOnTimeJobs": 11,
-      "recurringStarts": 67,
+      "measuredStarts": 35,
+      "onTimeJobs": 0,
+      "measuredPriorityStarts": 0,
+      "priorityOnTimeJobs": 0,
+      "recurringStarts": 35,
       "firstCompleted": 0,
-      "successful": 67,
-      "recurringCompleted": 67,
+      "successful": 34,
+      "recurringCompleted": 34,
       "delaysByLane": {
         "priority": {
-          "starts": 19,
-          "averageSeconds": 4.58,
-          "maximumSeconds": 9.87
+          "starts": 0,
+          "averageSeconds": null,
+          "maximumSeconds": null
         },
         "discovery": {
           "starts": 0,
@@ -414,115 +353,115 @@ Identity verified {
           "maximumSeconds": null
         },
         "background": {
-          "starts": 48,
-          "averageSeconds": 3439.05,
-          "maximumSeconds": 3704.26
+          "starts": 35,
+          "averageSeconds": 64870.02,
+          "maximumSeconds": 64952.76
         }
       },
-      "averageJobSeconds": 6.19,
-      "averageStartDelaySeconds": 2465.09,
-      "maximumStartDelaySeconds": 3704.26,
+      "averageJobSeconds": 11.58,
+      "averageStartDelaySeconds": 64870.02,
+      "maximumStartDelaySeconds": 64952.76,
       "ingestion": {
-        "batchRequests": 2,
-        "batchItems": 9,
-        "batchReturned": 9,
-        "averageBatchSize": 4.5,
+        "batchRequests": 12,
+        "batchItems": 87,
+        "batchReturned": 87,
+        "averageBatchSize": 7.25,
         "utilizationPercent": 100,
         "cexExpected": 0,
         "cexReturned": 0,
         "cexMissing": 0,
         "cexNewKeys": 0,
         "cexAvoided": 0,
-        "dexRequests": 2,
-        "dexJobs": 2,
-        "dexCompleted": 0,
+        "dexRequests": 35,
+        "dexJobs": 35,
+        "dexCompleted": 2,
         "poolsDiscovered": 0,
-        "exactTradeRequests": 1,
-        "exactTradeMarkets": 5,
+        "exactTradeRequests": 0,
+        "exactTradeMarkets": 0,
         "exactTradeHints": 0,
         "fallbackRequests": 0,
         "retries": 0,
-        "partialFailures": 0,
+        "partialFailures": 1,
         "deduplicated": 0,
-        "databaseBatchOperations": 2
+        "databaseBatchOperations": 35
       }
     },
     "sevenDayJobs": {
-      "jobs": 7287,
-      "firstStarts": 674,
-      "measuredStarts": 1108,
-      "onTimeJobs": 223,
-      "measuredPriorityStarts": 363,
-      "priorityOnTimeJobs": 213,
-      "recurringStarts": 6613,
-      "firstCompleted": 674,
-      "successful": 7284,
-      "recurringCompleted": 6610,
+      "jobs": 5198,
+      "firstStarts": 2,
+      "measuredStarts": 2978,
+      "onTimeJobs": 650,
+      "measuredPriorityStarts": 1289,
+      "priorityOnTimeJobs": 640,
+      "recurringStarts": 5196,
+      "firstCompleted": 2,
+      "successful": 5193,
+      "recurringCompleted": 5191,
       "delaysByLane": {
         "priority": {
-          "starts": 3244,
-          "averageSeconds": 584.11,
-          "maximumSeconds": 93047.78
+          "starts": 2287,
+          "averageSeconds": 8.77,
+          "maximumSeconds": 486.21
         },
         "discovery": {
-          "starts": 674,
-          "averageSeconds": 192930.28,
-          "maximumSeconds": 288455.5
+          "starts": 2,
+          "averageSeconds": 402973.6,
+          "maximumSeconds": 805938.42
         },
         "background": {
-          "starts": 3369,
-          "averageSeconds": 11677.92,
-          "maximumSeconds": 93392.18
+          "starts": 2909,
+          "averageSeconds": 20479.15,
+          "maximumSeconds": 240628.21
         }
       },
-      "averageJobSeconds": 6.37,
-      "averageStartDelaySeconds": 23503.88,
-      "maximumStartDelaySeconds": 288455.5,
+      "averageJobSeconds": 7.36,
+      "averageStartDelaySeconds": 11619.83,
+      "maximumStartDelaySeconds": 805938.42,
       "ingestion": {
-        "batchRequests": 184,
-        "batchItems": 2204,
-        "batchReturned": 2204,
-        "averageBatchSize": 11.98,
+        "batchRequests": 364,
+        "batchItems": 4547,
+        "batchReturned": 4547,
+        "averageBatchSize": 12.49,
         "utilizationPercent": 100,
-        "cexExpected": 173,
-        "cexReturned": 173,
+        "cexExpected": 179,
+        "cexReturned": 179,
         "cexMissing": 0,
         "cexNewKeys": 0,
-        "cexAvoided": 12,
-        "dexRequests": 254,
-        "dexJobs": 254,
-        "dexCompleted": 84,
-        "poolsDiscovered": 30,
-        "exactTradeRequests": 29,
-        "exactTradeMarkets": 78,
-        "exactTradeHints": 0,
+        "cexAvoided": 13,
+        "dexRequests": 698,
+        "dexJobs": 698,
+        "dexCompleted": 87,
+        "poolsDiscovered": 73,
+        "exactTradeRequests": 173,
+        "exactTradeMarkets": 277,
+        "exactTradeHints": 1,
         "fallbackRequests": 184,
-        "retries": 1,
-        "partialFailures": 2,
+        "retries": 3,
+        "partialFailures": 4,
         "deduplicated": 0,
-        "databaseBatchOperations": 260
+        "databaseBatchOperations": 705
       }
     },
-    "scheduledRecurringScansPerMinute": 8.19,
+    "scheduledRecurringScansPerMinute": 3.87,
     "lastActive15MinuteWindow": {
-      "successes": 67,
-      "first": "2026-12-09T19:51:05.180Z",
-      "last": "2026-12-09T20:00:00.047Z",
-      "successfulScansPerMinute": 4.47
+      "successes": 34,
+      "first": "2026-12-14T10:46:31.233Z",
+      "last": "2026-12-14T10:59:45.684Z",
+      "successfulScansPerMinute": 2.27
     },
-    "recentRecurringCompletionsPerMinute": 4.47,
-    "sufficientForRecurringDemand": null
+    "recentRecurringCompletionsPerMinute": 2.27,
+    "sufficientForRecurringDemand": false
   },
   "deadlineCompliance": {
-    "measuredAtFiveSecondsPercent": 16.42,
-    "measuredPriorityAtFiveSecondsPercent": 57.89,
-    "recentJobs": 67,
-    "averageLatenessSeconds": 2465.09,
-    "maximumLatenessSeconds": 3704.26,
+    "measuredAtFiveSecondsPercent": 0,
+    "measuredPriorityAtFiveSecondsPercent": null,
+    "recentJobs": 35,
+    "averageLatenessSeconds": 64870.02,
+    "maximumLatenessSeconds": 64952.76,
     "priority": {
-      "starts": 19,
-      "averageSeconds": 4.58,
-      "maximumSeconds": 9.87
+      "starts": 0,
+      "averageSeconds": null,
+      "maximumSeconds": null
     },
     "discovery": {
       "starts": 0,
@@ -530,9 +469,9 @@ Identity verified {
       "maximumSeconds": null
     },
     "background": {
-      "starts": 48,
-      "averageSeconds": 3439.05,
-      "maximumSeconds": 3704.26
+      "starts": 35,
+      "averageSeconds": 64870.02,
+      "maximumSeconds": 64952.76
     },
     "targetAndEffectiveIntervals": [
       {
@@ -553,7 +492,7 @@ Identity verified {
       {
         "tier": "COLD",
         "targetSeconds": null,
-        "effectiveSeconds": 472
+        "effectiveSeconds": 748
       },
       {
         "tier": "ULTRA COLD",
@@ -566,66 +505,68 @@ Identity verified {
         "effectiveSeconds": 1209600
       }
     ],
-    "overload": null
+    "overload": [
+      "Recurring demand exceeds measured worker capacity"
+    ]
   },
   "sourceCoverageLastSevenDays": {
-    "dexRows": 46792,
-    "dexBaseMismatch": 30678,
-    "dexPoolAmbiguous": 790,
-    "dexNoPoolProof": 3087,
-    "dexQuoteUnresolved": 10316,
+    "dexRows": 33661,
+    "dexBaseMismatch": 8429,
+    "dexPoolAmbiguous": 1863,
+    "dexNoPoolProof": 5450,
+    "dexQuoteUnresolved": 13512,
     "dexProductMismatch": 0,
     "dexNonSpot": 0,
     "dexInvalidObservation": 0,
-    "dexNormalizedRows": 1921,
-    "issuerFacility": 5117
+    "dexNormalizedRows": 4407,
+    "issuerFacility": 4212
   },
   "pagination": {
-    "latest": "2026-12-09T20:00:00.047Z",
-    "records": 7562,
-    "incomplete": 13,
-    "recent_success": 67,
-    "paginated_measurements": 7278,
-    "mean_ticker_pages": "1.265",
+    "latest": "2026-12-14T11:00:10.461Z",
+    "records": 5198,
+    "incomplete": 8,
+    "recent_success": 34,
+    "paginated_measurements": 5175,
+    "mean_ticker_pages": "1.320",
     "max_ticker_pages": 10,
-    "extra_ticker_pages": 1928
+    "extra_ticker_pages": 1658
   },
   "credits": {
     "period": "2026-12-01T00:00:00.000Z",
     "rate": 500,
-    "used": 12957,
+    "used": 15910,
     "ceiling": 500000,
-    "attempts": 12915,
-    "service": 5594,
-    "regular_attempts": 7321,
+    "attempts": 15868,
+    "service": 6676,
+    "regular_attempts": 9192,
     "reconciled_or_opening": 42,
-    "checked": "2026-12-09T19:50:54.788Z",
-    "serviceAccounted": 5594,
-    "regularAccounted": 7321,
+    "checked": "2026-12-14T10:41:38.740Z",
+    "serviceAccounted": 6676,
+    "regularAccounted": 9192,
     "confirmedUnbilled": {}
   },
   "scheduleVersion": 3,
   "plan": {
     "end": "2027-01-01T00:00:00.000Z",
-    "used": 12957,
+    "used": 15908,
     "costs": [
-      1.0340909090909092,
-      1.9694323144104804,
-      1.4744769874476986,
-      1.463157894736842,
-      1.8518518518518519
+      1,
+      1,
+      1.0457885811192764,
+      1,
+      1
     ],
     "start": "2026-12-01T00:00:00.000Z",
     "counts": [
-      1,
-      4,
-      39,
-      72,
-      561
+      0,
+      0,
+      45,
+      85,
+      548
     ],
-    "reason": "Within allocation",
-    "regular": 403123,
-    "seconds": 1915197.744,
+    "reason": "Recurring demand exceeds measured worker capacity",
+    "regular": 404602,
+    "seconds": 1515606.025,
     "targets": [
       60,
       120,
@@ -634,404 +575,410 @@ Identity verified {
       1209600
     ],
     "version": 3,
-    "overhead": 21452,
+    "overhead": 16976,
     "intervals": [
       60,
       120,
-      472,
+      748,
       21600,
       1209600
     ],
-    "remaining": 437043,
-    "coldSeconds": 472,
-    "serviceUsed": 5594,
-    "forecastTotal": 437464,
-    "overloadReasons": [],
-    "regularForecast": 403055,
+    "remaining": 434092,
+    "coldSeconds": 748,
+    "serviceUsed": 6675,
+    "forecastTotal": 134890,
+    "overloadReasons": [
+      "Recurring demand exceeds measured worker capacity"
+    ],
+    "regularForecast": 102006,
     "capacityEvidence": {
-      "minutes": 9,
-      "successes": 66,
-      "dexProcessingMs": 5961,
-      "scanProcessingMs": 410403
+      "minutes": 10,
+      "successes": 26,
+      "dexProcessingMs": 124246,
+      "scanProcessingMs": 278351
     },
+    "capacityOverload": false,
     "reservedRouteSeats": 0,
-    "targetRegularForecast": 169723,
-    "fixedBackgroundForecast": 10986
+    "targetRegularForecast": 6651,
+    "fixedBackgroundForecast": 6651,
+    "measuredBusyJobsPerMinute": 5.604434688576653,
+    "fixedBackgroundJobsPerMinute": 0.2632936507936508,
+    "reservedDiscoveryJobsPerMinute": 1.7295921040566493
   },
   "activity": [
     {
-      "asset": "robinhood-markets",
-      "at": "2026-12-09T19:59:44.156Z",
+      "asset": "microsoft",
+      "at": "2026-12-14T10:46:13.571Z",
       "data": {
         "to": "COLD",
         "from": "WARM",
-        "name": "Robinhood Markets",
+        "name": "Microsoft",
         "reason": "Comparable markets outside priority ranks",
-        "spread": 1.0743801652892562,
-        "symbol": "HOOD",
-        "markets": 17,
-        "previousSpread": 1.339409003037835,
-        "previousMarkets": 17
-      }
-    },
-    {
-      "asset": "anthropic",
-      "at": "2026-12-09T19:59:44.156Z",
-      "data": {
-        "to": "WARM",
-        "from": "COLD",
-        "name": "Anthropic",
-        "reason": "Comparable gross spread rank",
-        "spread": 1.0993622020812353,
-        "symbol": "ANT",
-        "markets": 21,
-        "previousSpread": 1.0993622020812353,
-        "previousMarkets": 21
-      }
-    },
-    {
-      "asset": "broadcom",
-      "at": "2026-12-09T19:58:50.405Z",
-      "data": {
-        "to": "WARM",
-        "from": "COLD",
-        "name": "Broadcom",
-        "reason": "Comparable gross spread rank",
-        "spread": 1.1434811935887965,
-        "symbol": "AVGO",
-        "markets": 7,
-        "previousSpread": 1.1434811935887965,
-        "previousMarkets": 7
-      }
-    },
-    {
-      "asset": "broadcom",
-      "at": "2026-12-09T19:57:54.847Z",
-      "data": {
-        "to": "COLD",
-        "from": "WARM",
-        "name": "Broadcom",
-        "reason": "Comparable markets outside priority ranks",
-        "spread": 1.1434811935887965,
-        "symbol": "AVGO",
-        "markets": 7,
-        "previousSpread": 1.3398334086653323,
-        "previousMarkets": 7
-      }
-    },
-    {
-      "asset": "robinhood-markets",
-      "at": "2026-12-09T19:57:36.667Z",
-      "data": {
-        "to": "WARM",
-        "from": "COLD",
-        "name": "Robinhood Markets",
-        "reason": "Comparable gross spread rank",
-        "spread": 1.339409003037835,
-        "symbol": "HOOD",
-        "markets": 17,
-        "previousSpread": 0.2914642609299098,
-        "previousMarkets": 15
-      }
-    },
-    {
-      "asset": "tesla",
-      "at": "2026-12-09T19:56:41.487Z",
-      "data": {
-        "to": "WARM",
-        "from": "COLD",
-        "name": "Tesla",
-        "reason": "Comparable gross spread rank",
-        "spread": 1.271769019248396,
-        "symbol": "TSLA",
-        "markets": 21,
-        "previousSpread": 0.18013960819635216,
-        "previousMarkets": 23
-      }
-    },
-    {
-      "asset": "meta-platforms",
-      "at": "2026-12-09T19:56:41.487Z",
-      "data": {
-        "to": "COLD",
-        "from": "WARM",
-        "name": "Meta Platforms",
-        "reason": "Comparable markets outside priority ranks",
-        "spread": 0.9401577238286686,
-        "symbol": "META",
-        "markets": 16,
-        "previousSpread": 0.9401577238286686,
-        "previousMarkets": 16
-      }
-    },
-    {
-      "asset": "meta-platforms",
-      "at": "2026-12-09T19:56:22.639Z",
-      "data": {
-        "to": "WARM",
-        "from": "COLD",
-        "name": "Meta Platforms",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.9401577238286686,
-        "symbol": "META",
-        "markets": 16,
-        "previousSpread": 0.8350795020337729,
-        "previousMarkets": 16
-      }
-    },
-    {
-      "asset": "microstrategy",
-      "at": "2026-12-09T19:55:22.512Z",
-      "data": {
-        "to": "COLD",
-        "from": "WARM",
-        "name": "Strategy",
-        "reason": "Comparable markets outside priority ranks",
-        "spread": 0.5687618492051918,
-        "symbol": "MSTR",
-        "markets": 11,
-        "previousSpread": 0.7156418869577917,
-        "previousMarkets": 11
-      }
-    },
-    {
-      "asset": "amd",
-      "at": "2026-12-09T19:55:22.512Z",
-      "data": {
-        "to": "WARM",
-        "from": "COLD",
-        "name": "Advanced Micro Devices",
-        "reason": "Comparable gross spread rank",
-        "spread": 1.5221521213969087,
-        "symbol": "AMD",
-        "markets": 10,
-        "previousSpread": 0.6507442021460713,
-        "previousMarkets": 10
+        "spread": 0.6188090758664461,
+        "symbol": "MSFT",
+        "markets": 6,
+        "previousSpread": 0.5689287819030782,
+        "previousMarkets": 6
       }
     },
     {
       "asset": "mcdonald-s",
-      "at": "2026-12-09T19:54:46.683Z",
+      "at": "2026-12-14T10:46:13.571Z",
       "data": {
-        "to": "HOT",
-        "from": "COLD",
+        "to": "COLD",
+        "from": "HOT",
         "name": "McDonald's",
-        "reason": "Comparable gross spread rank",
-        "spread": 5.2013057671381935,
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 5.190784737221023,
         "symbol": "MCD",
         "markets": 10,
-        "previousSpread": 6.1133941884569225,
+        "previousSpread": 5.101048308656652,
         "previousMarkets": 10
       }
     },
     {
-      "asset": "circle-internet-group",
-      "at": "2026-12-09T19:54:46.683Z",
+      "asset": "mastercard",
+      "at": "2026-12-14T10:46:13.571Z",
       "data": {
         "to": "COLD",
         "from": "WARM",
-        "name": "Circle Internet Group",
+        "name": "Mastercard",
         "reason": "Comparable markets outside priority ranks",
-        "spread": 0.4520238339839737,
-        "symbol": "CRCL",
-        "markets": 16,
-        "previousSpread": 0.5543009648942723,
-        "previousMarkets": 16
+        "spread": 0.7576099210822999,
+        "symbol": "MA",
+        "markets": 4,
+        "previousSpread": 0.7575757575757576,
+        "previousMarkets": 4
       }
     },
     {
-      "asset": "broadcom",
-      "at": "2026-12-09T19:54:46.683Z",
+      "asset": "chevron",
+      "at": "2026-12-14T10:46:13.571Z",
       "data": {
-        "to": "WARM",
+        "to": "COLD",
         "from": "HOT",
-        "name": "Broadcom",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.5804444729500048,
-        "symbol": "AVGO",
+        "name": "Chevron",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 3.239352129574085,
+        "symbol": "CVX",
         "markets": 6,
-        "previousSpread": 1.4494629222207842,
-        "previousMarkets": 7
+        "previousSpread": 1.430113977204559,
+        "previousMarkets": 5
       }
     },
     {
-      "asset": "microstrategy",
-      "at": "2026-12-09T19:53:30.578Z",
-      "data": {
-        "to": "WARM",
-        "from": "HOT",
-        "name": "Strategy",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.7156418869577917,
-        "symbol": "MSTR",
-        "markets": 11,
-        "previousSpread": 0.7156418869577917,
-        "previousMarkets": 11
-      }
-    },
-    {
-      "asset": "circle-internet-group",
-      "at": "2026-12-09T19:53:30.578Z",
-      "data": {
-        "to": "WARM",
-        "from": "HOT",
-        "name": "Circle Internet Group",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.5543009648942723,
-        "symbol": "CRCL",
-        "markets": 16,
-        "previousSpread": 0.5555555555555556,
-        "previousMarkets": 16
-      }
-    },
-    {
-      "asset": "broadcom",
-      "at": "2026-12-09T19:53:30.578Z",
-      "data": {
-        "to": "HOT",
-        "from": "COLD",
-        "name": "Broadcom",
-        "reason": "Comparable gross spread rank",
-        "spread": 1.4494629222207842,
-        "symbol": "AVGO",
-        "markets": 7,
-        "previousSpread": 0.42264344262295084,
-        "previousMarkets": 7
-      }
-    },
-    {
-      "asset": "microstrategy",
-      "at": "2026-12-09T19:52:59.673Z",
-      "data": {
-        "to": "HOT",
-        "from": "WARM",
-        "name": "Strategy",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.7156418869577917,
-        "symbol": "MSTR",
-        "markets": 11,
-        "previousSpread": 0.36496350364963503,
-        "previousMarkets": 11
-      }
-    },
-    {
-      "asset": "mara-holdings",
-      "at": "2026-12-09T19:52:59.673Z",
+      "asset": "amd",
+      "at": "2026-12-14T09:52:48.573Z",
       "data": {
         "to": "COLD",
         "from": "WARM",
-        "name": "MARA Holdings",
+        "name": "Advanced Micro Devices",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4919872943087101,
+        "symbol": "AMD",
+        "markets": 10,
+        "previousSpread": 0.6066251104583125,
+        "previousMarkets": 10
+      }
+    },
+    {
+      "asset": "alphabet-class-a",
+      "at": "2026-12-14T09:51:30.365Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Alphabet Class A",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.46108447067502767,
+        "symbol": "GOOGL",
+        "markets": 17,
+        "previousSpread": 0.4831808793154323,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "broadcom",
+      "at": "2026-12-14T09:50:38.659Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Broadcom",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4377736085053158,
+        "symbol": "AVGO",
+        "markets": 8,
+        "previousSpread": 0.44951492218839795,
+        "previousMarkets": 8
+      }
+    },
+    {
+      "asset": "alphabet-class-a",
+      "at": "2026-12-14T09:50:38.659Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "Alphabet Class A",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.4831808793154323,
+        "symbol": "GOOGL",
+        "markets": 17,
+        "previousSpread": 0.4831808793154323,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "apple",
+      "at": "2026-12-14T09:49:26.757Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Apple",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4412803012473523,
+        "symbol": "AAPL",
+        "markets": 18,
+        "previousSpread": 0.5362878274449716,
+        "previousMarkets": 18
+      }
+    },
+    {
+      "asset": "apple",
+      "at": "2026-12-14T09:49:09.604Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "Apple",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.5362878274449716,
+        "symbol": "AAPL",
+        "markets": 18,
+        "previousSpread": 0.5362878274449716,
+        "previousMarkets": 18
+      }
+    },
+    {
+      "asset": "alphabet-class-a",
+      "at": "2026-12-14T09:49:09.604Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Alphabet Class A",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4831808793154323,
+        "symbol": "GOOGL",
+        "markets": 17,
+        "previousSpread": 0.6182380216383307,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "chevron",
+      "at": "2026-12-14T09:47:35.950Z",
+      "data": {
+        "to": "HOT",
+        "from": "WARM",
+        "name": "Chevron",
+        "reason": "Comparable gross spread rank",
+        "spread": 2.6315789473684212,
+        "symbol": "CVX",
+        "markets": 6,
+        "previousSpread": 1.3691822640376339,
+        "previousMarkets": 5
+      }
+    },
+    {
+      "asset": "mp-materials",
+      "at": "2026-12-14T09:46:42.957Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "MP Materials",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.0560695262125035,
+        "symbol": "MP",
+        "markets": 2,
+        "previousSpread": 0.6728343145500421,
+        "previousMarkets": 2
+      }
+    },
+    {
+      "asset": "apple",
+      "at": "2026-12-14T09:45:13.128Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Apple",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.5362878274449716,
+        "symbol": "AAPL",
+        "markets": 18,
+        "previousSpread": 0.5362878274449716,
+        "previousMarkets": 18
+      }
+    },
+    {
+      "asset": "d-wave-quantum",
+      "at": "2026-12-14T09:44:19.259Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "D-Wave Quantum",
         "reason": "Comparable markets outside priority ranks",
         "spread": 0.22805017103762829,
-        "symbol": "MARA",
-        "markets": 2,
-        "previousSpread": 0.39992382403351745,
-        "previousMarkets": 2
-      }
-    },
-    {
-      "asset": "d-wave-quantum",
-      "at": "2026-12-09T19:52:40.994Z",
-      "data": {
-        "to": "COLD",
-        "from": "WARM",
-        "name": "D-Wave Quantum",
-        "reason": "Comparable markets outside priority ranks",
-        "spread": 0.102880658436214,
         "symbol": "QBTS",
         "markets": 2,
-        "previousSpread": 0.3105590062111801,
+        "previousSpread": 0.5701254275940707,
         "previousMarkets": 2
       }
     },
     {
-      "asset": "bitmine-immersion-technologies",
-      "at": "2026-12-09T19:52:22.544Z",
-      "data": {
-        "to": "COLD",
-        "from": "WARM",
-        "name": "BitMine Immersion Technologies",
-        "reason": "Comparable markets outside priority ranks",
-        "spread": 0.16611295681063123,
-        "symbol": "BMNR",
-        "markets": 2,
-        "previousSpread": 0.41562759767248547,
-        "previousMarkets": 2
-      }
-    },
-    {
-      "asset": "microstrategy",
-      "at": "2026-12-09T19:52:04.462Z",
+      "asset": "microsoft",
+      "at": "2026-12-14T09:43:04.270Z",
       "data": {
         "to": "WARM",
-        "from": "HOT",
-        "name": "Strategy",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.36496350364963503,
-        "symbol": "MSTR",
-        "markets": 11,
-        "previousSpread": 0.36496350364963503,
-        "previousMarkets": 11
-      }
-    },
-    {
-      "asset": "mara-holdings",
-      "at": "2026-12-09T19:52:04.462Z",
-      "data": {
-        "to": "WARM",
-        "from": "HOT",
-        "name": "MARA Holdings",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.39992382403351745,
-        "symbol": "MARA",
-        "markets": 2,
-        "previousSpread": 0.39992382403351745,
-        "previousMarkets": 2
-      }
-    },
-    {
-      "asset": "d-wave-quantum",
-      "at": "2026-12-09T19:52:04.462Z",
-      "data": {
-        "to": "WARM",
-        "from": "HOT",
-        "name": "D-Wave Quantum",
-        "reason": "Comparable gross spread rank",
-        "spread": 0.3105590062111801,
-        "symbol": "QBTS",
-        "markets": 2,
-        "previousSpread": 0.3105590062111801,
-        "previousMarkets": 2
-      }
-    },
-    {
-      "asset": "circle-internet-group",
-      "at": "2026-12-09T19:52:04.462Z",
-      "data": {
-        "to": "HOT",
         "from": "COLD",
-        "name": "Circle Internet Group",
+        "name": "Microsoft",
         "reason": "Comparable gross spread rank",
-        "spread": 0.5555555555555556,
-        "symbol": "CRCL",
-        "markets": 16,
-        "previousSpread": 0.4090816117815504,
-        "previousMarkets": 15
+        "spread": 0.6505133842562162,
+        "symbol": "MSFT",
+        "markets": 6,
+        "previousSpread": 0.05885415487697218,
+        "previousMarkets": 4
       }
     },
     {
-      "asset": "bitmine-immersion-technologies",
-      "at": "2026-12-09T19:52:04.462Z",
+      "asset": "alphabet-class-a",
+      "at": "2026-12-14T09:42:28.595Z",
       "data": {
         "to": "WARM",
-        "from": "HOT",
-        "name": "BitMine Immersion Technologies",
+        "from": "COLD",
+        "name": "Alphabet Class A",
         "reason": "Comparable gross spread rank",
-        "spread": 0.41562759767248547,
-        "symbol": "BMNR",
+        "spread": 0.4941731818852338,
+        "symbol": "GOOGL",
+        "markets": 17,
+        "previousSpread": 0.4941731818852338,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "mp-materials",
+      "at": "2026-12-14T09:42:09.952Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "MP Materials",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.7567264573991032,
+        "symbol": "MP",
         "markets": 2,
-        "previousSpread": 0.41562759767248547,
+        "previousSpread": 0.8352534562211982,
         "previousMarkets": 2
+      }
+    },
+    {
+      "asset": "d-wave-quantum",
+      "at": "2026-12-14T09:42:09.952Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "D-Wave Quantum",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.5701254275940707,
+        "symbol": "QBTS",
+        "markets": 2,
+        "previousSpread": 0,
+        "previousMarkets": 2
+      }
+    },
+    {
+      "asset": "alphabet-class-a",
+      "at": "2026-12-14T09:42:09.952Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Alphabet Class A",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4941731818852338,
+        "symbol": "GOOGL",
+        "markets": 17,
+        "previousSpread": 0.4941731818852338,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "sandisk",
+      "at": "2026-12-14T09:40:57.008Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "SanDisk",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4611223600005912,
+        "symbol": "SNDK",
+        "markets": 3,
+        "previousSpread": 0.4611223600005912,
+        "previousMarkets": 3
+      }
+    },
+    {
+      "asset": "broadcom",
+      "at": "2026-12-14T09:40:57.008Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "Broadcom",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.6239671776169582,
+        "symbol": "AVGO",
+        "markets": 8,
+        "previousSpread": 0.47297297297297297,
+        "previousMarkets": 8
+      }
+    },
+    {
+      "asset": "anthropic",
+      "at": "2026-12-14T09:40:57.008Z",
+      "data": {
+        "to": "COLD",
+        "from": "WARM",
+        "name": "Anthropic",
+        "reason": "Comparable markets outside priority ranks",
+        "spread": 0.4501826212520173,
+        "symbol": "ANT",
+        "markets": 17,
+        "previousSpread": 0.4501826212520173,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "alphabet-class-a",
+      "at": "2026-12-14T09:40:19.856Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "Alphabet Class A",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.4941731818852338,
+        "symbol": "GOOGL",
+        "markets": 17,
+        "previousSpread": 0.4941731818852338,
+        "previousMarkets": 17
+      }
+    },
+    {
+      "asset": "sandisk",
+      "at": "2026-12-14T09:39:26.422Z",
+      "data": {
+        "to": "WARM",
+        "from": "COLD",
+        "name": "SanDisk",
+        "reason": "Comparable gross spread rank",
+        "spread": 0.4611223600005912,
+        "symbol": "SNDK",
+        "markets": 3,
+        "previousSpread": 2.3841809593348136,
+        "previousMarkets": 3
       }
     }
   ],
@@ -1043,42 +990,42 @@ Identity verified {
     },
     {
       "id": "egress:2026-12",
-      "data": 31207727,
-      "at": "2026-12-09T20:00:00.637Z"
+      "data": 52155300,
+      "at": "2026-12-14T11:00:04.046Z"
     }
   ],
   "relations": [
     {
-      "relation": "sample",
-      "bytes": "5054464"
+      "relation": "control",
+      "bytes": "4882432"
     },
     {
-      "relation": "control",
-      "bytes": "3981312"
+      "relation": "sample",
+      "bytes": "3768320"
     },
     {
       "relation": "asset",
-      "bytes": "3375104"
+      "bytes": "3506176"
     },
     {
       "relation": "route",
-      "bytes": "3244032"
-    },
-    {
-      "relation": "scan",
-      "bytes": "942080"
-    },
-    {
-      "relation": "market",
-      "bytes": "933888"
-    },
-    {
-      "relation": "tier_activity",
-      "bytes": "901120"
+      "bytes": "3432448"
     },
     {
       "relation": "hourly",
-      "bytes": "688128"
+      "bytes": "1679360"
+    },
+    {
+      "relation": "scan",
+      "bytes": "1048576"
+    },
+    {
+      "relation": "tier_activity",
+      "bytes": "1032192"
+    },
+    {
+      "relation": "market",
+      "bytes": "999424"
     },
     {
       "relation": "quota",
@@ -1086,7 +1033,7 @@ Identity verified {
     }
   ],
   "storage": {
-    "bytes": 31061683,
+    "bytes": 32298675,
     "paused": false
   },
   "coolingUntil": null

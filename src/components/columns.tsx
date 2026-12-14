@@ -48,6 +48,7 @@ export function ColumnPicker({
         <Popover.Content
           className="columnsPopover"
           sideOffset={8}
+          collisionPadding={12}
           align="end"
           aria-label="Visible columns"
         >
@@ -64,82 +65,58 @@ export function ColumnPicker({
               <RotateCcw size={14} />
             </button>
           </div>
-          <p className="columnHint">
-            {columns.some(([id]) => id === "marketCount")
-              ? "Asset, issuer comparison, discrepancy and details stay visible."
-              : "Asset, Pair / Route and Spread stay visible."}
-          </p>
-          {["Monitoring", "Market Data"].map((group) => (
-            <section key={group}>
-              <h3>{group}</h3>
-              {ids
-                .filter(
-                  (id) =>
-                    ([
-                      "priority",
-                      "next",
-                      "duration",
-                      "sampled",
-                      "updated",
-                      "trend",
-                    ].includes(id)
-                      ? "Monitoring"
-                      : "Market Data") === group,
-                )
-                .map((id) => {
-                  const label = columns.find(([key]) => key === id)![1],
-                    index = ids.indexOf(id);
-                  return (
-                    <div
-                      className="columnOption"
-                      key={id}
-                      draggable
-                      onDragStart={() => drag(id)}
-                      onDragEnd={() => drag(null)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (dragged && dragged !== id) move(dragged, id);
-                        drag(null);
-                      }}
-                    >
-                      <GripVertical size={13} aria-hidden="true" />
-                      <label>
-                        <span>{label}</span>
-                        <input
-                          role="switch"
-                          type="checkbox"
-                          checked={enabled.includes(id)}
-                          onChange={() =>
-                            setEnabled(
-                              enabled.includes(id)
-                                ? enabled.filter((key) => key !== id)
-                                : [...enabled, id],
-                            )
-                          }
-                        />
-                      </label>
-                      <button
-                        className="icon"
-                        disabled={index === 0}
-                        aria-label={"Move " + label + " earlier"}
-                        onClick={() => move(id, ids[index - 1])}
-                      >
-                        <ArrowUp size={12} />
-                      </button>
-                      <button
-                        className="icon"
-                        disabled={index === ids.length - 1}
-                        aria-label={"Move " + label + " later"}
-                        onClick={() => move(id, ids[index + 1])}
-                      >
-                        <ArrowDown size={12} />
-                      </button>
-                    </div>
-                  );
-                })}
-            </section>
-          ))}
+          {ids.map((id) => {
+            const label = columns.find(([key]) => key === id)![1],
+              index = ids.indexOf(id);
+            return (
+              <div
+                className="columnOption"
+                key={id}
+                draggable
+                onDragStart={() => drag(id)}
+                onDragEnd={() => drag(null)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragged && dragged !== id) move(dragged, id);
+                  drag(null);
+                }}
+              >
+                <GripVertical size={13} aria-hidden="true" />
+                <label>
+                  <span>{label}</span>
+                  <input
+                    role="switch"
+                    type="checkbox"
+                    checked={enabled.includes(id)}
+                    onChange={() =>
+                      setEnabled(
+                        enabled.includes(id)
+                          ? enabled.filter((key) => key !== id)
+                          : [...enabled, id],
+                      )
+                    }
+                  />
+                </label>
+                <button
+                  className="icon"
+                  disabled={index === 0}
+                  aria-label={"Move " + label + " earlier"}
+                  onClick={() => move(id, ids[index - 1])}
+                >
+                  <ArrowUp size={12} />
+                </button>
+                <button
+                  className="icon"
+                  disabled={index === ids.length - 1}
+                  aria-label={"Move " + label + " later"}
+                  onClick={() => move(id, ids[index + 1])}
+                >
+                  <ArrowDown size={12} />
+                </button>
+              </div>
+            );
+          })}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

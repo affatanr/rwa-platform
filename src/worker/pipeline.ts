@@ -149,6 +149,52 @@ const dexSchema = z.object({
     z.object({ id: z.string(), attributes: z.object({ name: z.string() }) }),
   ),
 });
+type VenueProof = { kind: "CEX" | null; host?: string };
+// Other slots may already have read the same list of missing keys. Coalesce
+// the whole verification including its durable write, never ticker data.
+const recentVenues = new WeakMap<
+  Provider,
+  Map<string, { until: number; proof: Promise<VenueProof> }>
+>();
+async function verifyVenue(db: Sql, p: Provider, id: string) {
+  let cache = recentVenues.get(p);
+  if (!cache) recentVenues.set(p, (cache = new Map()));
+  const hit = cache.get(id);
+  if (hit && hit.until > Date.now()) return hit.proof;
+  const proof = (async () => {
+    let venue: VenueProof;
+    try {
+      const e = z
+        .object({ centralized: z.boolean(), url: z.string().nullish() })
+        .parse(
+          await p.get(
+            "/exchanges/" +
+              encodeURIComponent(id) +
+              "?dex_pair_format=contract_address",
+          ),
+        );
+      const url = https(e.url);
+      venue = {
+        kind: e.centralized ? "CEX" : null,
+        host: url ? new URL(url).hostname.replace(/^www\./, "") : undefined,
+      };
+    } catch (error) {
+      if (safeReason(error) !== "Provider HTTP 404") throw error;
+      venue = { kind: null };
+    }
+    await db`insert into rwabit.control(id,data) values(${"venue:" + id},${tag(venue)}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
+
+    return venue;
+  })();
+  if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+  cache.set(id, { until: Date.now() + 300000, proof });
+  try {
+    return await proof;
+  } catch (e) {
+    if (cache.get(id)?.proof === proof) cache.delete(id);
+    throw e;
+  }
+}
 async function registry(
   db: Sql,
   p: Provider,
@@ -209,27 +255,7 @@ async function registry(
     reason = "";
   for (const id of unknown.slice(0, 10)) {
     try {
-      let venue: { kind: "CEX" | null; host?: string };
-      try {
-        const e = z
-          .object({ centralized: z.boolean(), url: z.string().nullish() })
-          .parse(
-            await p.get(
-              "/exchanges/" +
-                encodeURIComponent(id) +
-                "?dex_pair_format=contract_address",
-            ),
-          );
-        const url = https(e.url);
-        venue = {
-          kind: e.centralized ? "CEX" : null,
-          host: url ? new URL(url).hostname.replace(/^www\./, "") : undefined,
-        };
-      } catch (error) {
-        if (safeReason(error) !== "Provider HTTP 404") throw error;
-        venue = { kind: null };
-      }
-      await db`insert into rwabit.control(id,data) values(${"venue:" + id},${tag(venue)}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
+      const venue = await verifyVenue(db, p, id);
       if (venue.kind) result[id] = { kind: venue.kind, host: venue.host };
       verified++;
     } catch (error) {
@@ -273,8 +299,6 @@ export async function dexStep(db: Sql, p: Provider) {
   return Boolean(await dexMaintenance(db, p));
 }
 export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
-  const cycleAttempts = p.attempts;
-  const cycleStart = Date.now();
   const [pause] = await db`select data from rwabit.control where id='backoff'`;
   if (pause && Number(pause.data) > Date.now())
     throw Error("Provider cooling down");
@@ -289,59 +313,80 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
   if (!priority) await maintainCatalog(db, p, allowBackfill);
   const plan = await rebalance(db);
   if (!plan.regular) return false;
-  if (allowBackfill && !health.pauseHistory) {
-    const [room] = await db`select
-      not exists(select 1 from rwabit.eligible_asset where tier<=1 and due<=now()+interval '15 seconds') spare,
-      not exists(select 1 from rwabit.eligible_asset where due<=now()) idle,
-      (select at from rwabit.control where id='dex-last-batch') last_dex,
-      (select max(at) from rwabit.scan) last_scan`;
-    if (
-      room.spare &&
-      (room.idle || !room.last_dex || room.last_scan >= room.last_dex)
-    ) {
-      const backgroundStarted = Date.now(),
-        attempts = p.attempts;
-      try {
-        const result = await dexMaintenance(db, p);
-        if (result) {
-          const requests = p.attempts - attempts;
-          const endpoint = {
-            category: "dexCategoryRequests",
-            tokens: "dexTokenBatchRequests",
-            pools: "dexPoolBatchRequests",
-            deep: "dexDeepRequests",
-          }[result.operation];
-          await recordMinute(db, {
-            dexJobs: 1,
-            dexMs: Date.now() - backgroundStarted,
-            dexCompleted: result.completed,
-            dexItems:
-              result.operation === "tokens" || result.operation === "pools"
-                ? result.requested
-                : 0,
-            dexReturned:
-              result.operation === "tokens" || result.operation === "pools"
-                ? result.returned
-                : 0,
-            [endpoint]: requests,
-            dexPartial: result.partial ?? 0,
-            dexDiscovered: result.discovered ?? 0,
-            dbBatchOperations: 1,
-          });
-          return true;
-        }
-      } catch (error) {
-        await recordMinute(db, {
-          dexMs: Date.now() - backgroundStarted,
-          dexFailures: 1,
-        });
-        if (p.blocked || safeReason(error) !== "Service headroom exhausted")
-          throw error;
-      }
+  return runScan(db, p, plan.intervals, health, allowBackfill);
+}
+
+export async function planWork(db: Sql, p: Provider) {
+  const [pause] = await db`select data from rwabit.control where id='backoff'`;
+  if (pause && Number(pause.data) > Date.now())
+    throw Error("Provider cooling down");
+  const health = await storageHealth(db);
+  await reconcile(db, p);
+  const plan = await rebalance(db);
+  return { health, plan };
+}
+export async function upkeep(db: Sql, p: Provider, normal: boolean) {
+  await scheduledMaintenance(db, normal ? day : 600000);
+  await refreshDirectory(db);
+  await maintainCatalog(db, p, true);
+}
+export async function runDex(db: Sql, p: Provider) {
+  const backgroundStarted = Date.now(),
+    attempts = p.jobAttempts;
+  try {
+    const result = await dexMaintenance(db, p);
+    if (result) {
+      const requests = p.jobAttempts - attempts;
+      const endpoint = {
+        category: "dexCategoryRequests",
+        tokens: "dexTokenBatchRequests",
+        pools: "dexPoolBatchRequests",
+        deep: "dexDeepRequests",
+      }[result.operation];
+      await recordMinute(db, {
+        dexJobs: 1,
+        dexMs: Date.now() - backgroundStarted,
+        dexCompleted: result.completed,
+        dexItems:
+          result.operation === "tokens" || result.operation === "pools"
+            ? result.requested
+            : 0,
+        dexReturned:
+          result.operation === "tokens" || result.operation === "pools"
+            ? result.returned
+            : 0,
+        [endpoint]: requests,
+        dexPartial: result.partial ?? 0,
+        dexDiscovered: result.discovered ?? 0,
+        dbBatchOperations: 1,
+      });
+      return true;
     }
+  } catch (error) {
+    await recordMinute(db, {
+      dexMs: Date.now() - backgroundStarted,
+      dexFailures: 1,
+    });
+    if (p.blocked || safeReason(error) !== "Service headroom exhausted")
+      throw error;
   }
-  const row = await claimDue(db);
+
+  return false;
+}
+export async function runScan(
+  db: Sql,
+  p: Provider,
+  intervals: number[],
+  health: Awaited<ReturnType<typeof storageHealth>>,
+  allowBackfill: boolean,
+  recovery: string[] = [],
+  busy?: (change: number) => void,
+) {
+  const cycleStart = Date.now(),
+    cycleAttempts = p.jobAttempts;
+  const row = await claimDue(db, recovery);
   if (!row) return false;
+  busy?.(1);
   const initial = !(
     row.schedule?.firstInspected ||
     row.schedule?.markets !== undefined ||
@@ -358,7 +403,7 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
       db,
       p,
       row,
-      plan.intervals,
+      intervals,
       health,
       allowBackfill,
     );
@@ -375,7 +420,9 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
     await db`insert into rwabit.scan(asset,pages,partial,outcome) values(${row.id},0,true,'asset failed')`;
     throw new AssetScanError(safeReason(error));
   } finally {
+    busy?.(-1);
     await recordMinute(db, {
+      recoveryJobs: Number(!!row.recovery),
       ...diagnostics,
       [row.lane + "Starts"]: 1,
       [row.lane + "DelayMs"]: delay,
@@ -395,7 +442,7 @@ export async function cycle(db: Sql, p: Provider, allowBackfill = false) {
       priorityLateJobs: Number(row.lane === "priority" && delay > 5000),
       priorityOnTimeJobs: Number(row.lane === "priority" && delay <= 5000),
       retries: Number(Boolean(row.schedule?.retry)),
-      attempts: p.attempts - cycleAttempts,
+      attempts: p.jobAttempts - cycleAttempts,
     });
   }
 }
@@ -435,7 +482,10 @@ async function scanAsset(
       tokensOf(await p.get(path + "?tokens=true"), a.id),
       reviewedUnits,
     );
-    await db`update rwabit.asset set tokens=${tag(tokens)}::text::jsonb,verified=${tokens.length > 0},mapped=now() where id=${a.id}`;
+    await db.begin(async (tx) => {
+      await p.verifyLease(tx);
+      await tx`update rwabit.asset set tokens=${tag(tokens)}::text::jsonb,verified=${tokens.length > 0},mapped=now() where id=${a.id}`;
+    });
   }
   if (!tokens.length) {
     await db.begin(async (tx) => {
@@ -656,6 +706,17 @@ async function scanAsset(
       diagnostics.dexTradeHints = result.hints;
     }
   }
+  // Existing venue-level market IDs keep their original binding for old
+  // watchlists. New, distinct verified pools must never share these IDs.
+  if (legs.some((l) => l.pool)) {
+    const legacy =
+      await db`select id,data->>'pool' pool from rwabit.market where asset=${a.id} and data->>'kind'='DEX'`;
+    for (const l of legs)
+      if (l.pool) {
+        const old = idFor(l.asset, l.coin, l.mint, l.venue, "v2", l.quoteId!);
+        if (legacy.some((r) => r.id === old && r.pool === l.pool)) l.id = old;
+      }
+  }
   const ranked = legs.sort((a, b) => a.id.localeCompare(b.id)).slice(0, 256);
   if (ranked.length < legs.length) partial = true;
   const comparable = pairs(a, ranked, partial, Date.now(), 0).filter(
@@ -713,6 +774,26 @@ async function scanAsset(
       (expired(l) || expired(h))
     )
       pairWitness = [l.id, h.id];
+  }
+  // A verified, structurally comparable pair with old or skewed trades
+  // still merits polling. It earns no public spread and no priority seat.
+  if (!partial && !comparable.length && !pairWitness) {
+    for (const l of ranked) {
+      if (l.flag) continue;
+      const peer = ranked.find(
+        (h) =>
+          !h.flag &&
+          h.family !== l.family &&
+          h.mint === l.mint &&
+          h.coin === l.coin &&
+          h.issuer === l.issuer &&
+          h.quoteId === l.quoteId,
+      );
+      if (peer) {
+        pairWitness = [l.id, peer.id];
+        break;
+      }
+    }
   }
   const state = partial
     ? {}
@@ -791,12 +872,15 @@ async function scanAsset(
     } else if (!reg.pending && (stage || row.schedule?.retry === "venue"))
       await tx`delete from rwabit.control where id=${key}`;
 
+    // postgres.js pipelines these statements in order on the same leased
+    // transaction. Avoid a separate network round trip for every table.
+    const writes: Promise<unknown>[] = [];
     if (legs.length) {
       // A later provider snapshot can contain an older trade. Preserve a
       // still-usable newer trade with its original observation time. Always
       // accept flag changes and new pool bindings. Market IDs already bind
       // asset, product, mint, venue and quote.
-      await tx`insert into rwabit.market(id,asset,mint,venue,data,observed)
+      writes.push(tx`insert into rwabit.market(id,asset,mint,venue,data,observed)
  select l->>'id',${a.id},l->>'mint',l->>'venue',l,(l->>'observed')::timestamptz from jsonb_array_elements(${tag(legs)}::text::jsonb) l
  on conflict(id) do update set data=excluded.data,observed=excluded.observed where market.observed<=excluded.observed
  and not coalesce(
@@ -808,27 +892,27 @@ async function scanAsset(
    and (market.data->>'at')::timestamptz between now()-interval '15 minutes' and now()+interval '30 seconds'
    and market.observed>=now()-greatest(300,2*(market.data->>'interval')::int)*interval '1 second'
    and coalesce((market.data->>'fetched')::timestamptz<=now()+interval '30 seconds',true),
- false)`;
+ false)`);
       const fresh = legs.filter((l) => usable(l));
       if (!health.pauseHistory && fresh.length)
-        await tx`insert into rwabit.sample(market,at,price)
- select id,at,"nativePrice" from jsonb_to_recordset(${tag(fresh)}::text::jsonb) as l(id text,at timestamptz,"nativePrice" numeric) on conflict do nothing`;
+        writes.push(tx`insert into rwabit.sample(market,at,price)
+ select id,at,"nativePrice" from jsonb_to_recordset(${tag(fresh)}::text::jsonb) as l(id text,at timestamptz,"nativePrice" numeric) on conflict do nothing`);
     }
     if (opportunities.length)
-      await tx`insert into rwabit.route(id,asset,mode,lower,higher,since,seen,data,spread)
+      writes.push(tx`insert into rwabit.route(id,asset,mode,lower,higher,since,seen,data,spread)
  select r->>'id',${a.id},r->>'mode',r->'low'->>'id',r->'high'->>'id',${now},${now},r,(r->>'spread')::numeric from jsonb_array_elements(${tag(opportunities)}::text::jsonb) r
  on conflict(id) do update set since=case when route.closed is null
  and least((route.data->'low'->>'at')::timestamptz,(route.data->'high'->>'at')::timestamptz)>=excluded.seen-interval '15 minutes'
- and excluded.seen-route.seen<=${interval * 2}*interval '1 second' then route.since else excluded.seen end,closed=null,seen=excluded.seen,data=excluded.data,spread=excluded.spread`;
+ and excluded.seen-route.seen<=${interval * 2}*interval '1 second' then route.since else excluded.seen end,closed=null,seen=excluded.seen,data=excluded.data,spread=excluded.spread`);
     if (!partial && comparable.length) {
       const evidence = comparable.map((r) => ({
         lo: r.low.id,
         hi: r.high.id,
         spread: r.spread,
       }));
-      await tx`update rwabit.route r set closed=now(),data=r.data||jsonb_build_object('closeReason',case when e.spread<0.25 then 'below_threshold' else 'direction_reversed' end,'closingSpread',e.spread)
+      writes.push(tx`update rwabit.route r set closed=now(),data=r.data||jsonb_build_object('closeReason',case when e.spread<0.25 then 'below_threshold' else 'direction_reversed' end,'closingSpread',e.spread)
        from jsonb_to_recordset(${tag(evidence)}::text::jsonb) e(lo text,hi text,spread numeric)
-       where r.asset=${a.id} and r.closed is null and ((r.lower=e.lo and r.higher=e.hi and e.spread<0.25) or (r.lower=e.hi and r.higher=e.lo))`;
+       where r.asset=${a.id} and r.closed is null and ((r.lower=e.lo and r.higher=e.hi and e.spread<0.25) or (r.lower=e.hi and r.higher=e.lo))`);
     }
     const retry = reg.pending ? "venue" : partial ? "partial" : null;
     const next = reg.pending
@@ -844,8 +928,13 @@ async function scanAsset(
     const progress = partial
       ? {}
       : { firstInspected: row.schedule?.firstInspected || now };
-    await tx`update rwabit.asset set schedule=(coalesce(schedule,'{}'::jsonb)-'retry'-'error'-'claimedDue')||${tag({ ...state, aliases, ...progress, ...(retry ? { retry, error: pageFailure || reg.reason || undefined } : {}) })}::text::jsonb,scanned=case when ${Boolean(pageFailure)} then scanned else ${now}::timestamptz end,partial=${partial},due=${deadline}::timestamptz where id=${a.id}`;
-    await tx`insert into rwabit.scan(asset,pages,partial,outcome) values(${a.id},${stage && !stage.shared ? 0 : pages},${partial},${pageFailure ? "page failed partial" : reg.pending ? "venue pending" : stage?.shared && !allMarkets ? "shared CEX" : "ok"})`;
+    writes.push(
+      tx`update rwabit.asset set schedule=(coalesce(schedule,'{}'::jsonb)-'retry'-'error'-'claimedDue')||${tag({ ...state, aliases, ...progress, ...(retry ? { retry, error: pageFailure || reg.reason || undefined } : {}) })}::text::jsonb,scanned=case when ${Boolean(pageFailure)} then scanned else ${now}::timestamptz end,partial=${partial},due=${deadline}::timestamptz where id=${a.id}`,
+    );
+    writes.push(
+      tx`insert into rwabit.scan(asset,pages,partial,outcome) values(${a.id},${stage && !stage.shared ? 0 : pages},${partial},${pageFailure ? "page failed partial" : reg.pending ? "venue pending" : stage?.shared && !allMarkets ? "shared CEX" : "ok"})`,
+    );
+    await Promise.all(writes);
   });
   if (pageFailure) throw new AssetScanError(pageFailure);
   if (reg.pending)

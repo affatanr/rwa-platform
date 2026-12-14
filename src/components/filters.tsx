@@ -19,9 +19,6 @@ export const defaults = {
   age: "",
   status: "current",
   watch: false,
-  capital: "",
-  cost: "",
-  fixed: "",
   sort: "spread",
   dir: "desc",
   pageSize: 25,
@@ -57,7 +54,7 @@ export function FilterPanel({
   mode = "exchange",
   issuers = [],
 }: {
-  mode?: "exchange" | "issuer";
+  mode?: "exchange" | "issuer" | "tradfi";
   issuers?: { id: string; name: string }[];
   f: Filters;
   set: (v: Filters) => void;
@@ -147,7 +144,7 @@ export function FilterPanel({
                     {count}/{children.length}
                   </small>
                 </div>
-                {expanded.includes(kind) &&
+                {(expanded.includes(kind) || !!search) &&
                   children
                     .filter((v) =>
                       v.name.toLowerCase().includes(search.toLowerCase()),
@@ -189,6 +186,36 @@ export function FilterPanel({
         </div>
       </details>
       <div className="fields">
+        {mode === "tradfi" && (
+          <>
+            <label className="field">
+              Direction
+              <select
+                value={f.direction}
+                onChange={(e) => change("direction", e.target.value)}
+              >
+                <option value="">Both directions</option>
+                <option value="premium">Premium</option>
+                <option value="discount">Discount</option>
+              </select>
+            </label>
+            <label className="field">
+              Status
+              <select
+                value={f.status}
+                onChange={(e) => change("status", e.target.value)}
+              >
+                <option value="current">Comparable prices</option>
+                <option value="Current">Current session</option>
+                <option value="Previous close">Previous close</option>
+                <option value="Delayed">Delayed</option>
+                <option value="Stale">Stale</option>
+                <option value="Unavailable">Unavailable</option>
+                <option value="all">All observations</option>
+              </select>
+            </label>
+          </>
+        )}
         <label className="field">
           Quote asset
           <select
@@ -279,7 +306,11 @@ export function FilterPanel({
           [
             [
               "minSpread",
-              mode === "issuer" ? "Min. discrepancy (%)" : "Min. spread (%)",
+              mode === "tradfi"
+                ? "Min. absolute gap (%)"
+                : mode === "issuer"
+                  ? "Min. discrepancy (%)"
+                  : "Min. spread (%)",
             ],
             [
               "minVolume",
@@ -287,7 +318,11 @@ export function FilterPanel({
             ],
             [
               "minDepth",
-              mode === "issuer" ? "Min. 2% depth ($)" : "Min. depth ($)",
+              mode === "tradfi"
+                ? "Min. liquidity ($)"
+                : mode === "issuer"
+                  ? "Min. 2% depth ($)"
+                  : "Min. depth ($)",
             ],
             ["minDuration", "Min. duration (min)"],
             ["age", "Max. trade age (min)"],
@@ -295,7 +330,7 @@ export function FilterPanel({
         )
           .filter(
             ([key]) =>
-              mode !== "issuer" || !["minDuration", "age"].includes(key),
+              mode === "exchange" || !["minDuration", "age"].includes(key),
           )
           .map(([key, label]) => (
             <label className="field" key={key}>

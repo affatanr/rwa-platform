@@ -11,7 +11,7 @@ export const activeDirectory = () => active;
 export function activateDirectory(next: Directory) {
   active = next;
 }
-function company(name: string) {
+export function company(name: string) {
   return name
     .toLowerCase()
     .split(

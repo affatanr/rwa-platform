@@ -51,6 +51,7 @@ function marketJob(
     baseline: Math.max(1, Number(row.schedule.fullPages) || 1),
   };
 }
+const inFlight = new WeakMap<Sql, Map<string, Promise<void>>>();
 export async function sharedCex(
   db: Sql,
   p: Provider,
@@ -59,13 +60,24 @@ export async function sharedCex(
   planEnabled = true,
 ) {
   const key = "cex-batch:" + row.id;
-  const [saved] =
-    await db`select data from rwabit.control where id=${key} and at>now()-interval '90 seconds'`;
-  if (
-    saved?.data.fingerprint === fingerprint &&
-    Date.parse(saved.data.observed) > new Date(row.scanned ?? 0).getTime()
-  )
-    return { ...saved.data, diagnostics: undefined } as Packet;
+  const pending = inFlight.get(db) ?? new Map<string, Promise<void>>();
+  inFlight.set(db, pending);
+  async function readPacket() {
+    const [saved] =
+      await db`select data from rwabit.control where id=${key} and at>now()-interval '90 seconds'`;
+    if (
+      saved?.data.fingerprint === fingerprint &&
+      Date.parse(saved.data.observed) > new Date(row.scanned ?? 0).getTime()
+    )
+      return { ...saved.data, diagnostics: undefined } as Packet;
+    return null;
+  }
+  if (pending.has(row.id)) {
+    await pending.get(row.id);
+    return readPacket();
+  }
+  const saved = await readPacket();
+  if (saved) return saved;
   // A due asset-wide audit already supplies its CEX observations. Keep that
   // independent deadline from causing an otherwise redundant batch request.
   if (!planEnabled) return null;
@@ -73,7 +85,7 @@ export async function sharedCex(
   if (!anchor || Date.now() - Number(row.schedule.fullAt) >= 30 * 60000)
     return null;
   const others = await db`select a.id,a.schedule from rwabit.eligible_asset a
-    where id<>${row.id} and due<=now()+least(45,greatest(5,coalesce((schedule->>'interval')::int,60)/10))*interval '1 second'
+    where id<>${row.id} and not coalesce(schedule?'claimedDue',false) and due<=now()+least(45,greatest(5,coalesce((schedule->>'interval')::int,60)/10))*interval '1 second'
     and mapped>now()-interval '7 days' and (schedule->>'fullAt')::bigint>${Date.now() - 30 * 60000}
     and schedule->'batchCoverage' is not null
     and (not exists(select 1 from rwabit.control p where p.id like 'dex-pool:%' and p.data->>'asset'=a.id
@@ -82,11 +94,32 @@ export async function sharedCex(
     and not exists(select 1 from rwabit.control
        where id=concat('cex-batch:',a.id) and at>now()-interval '90 seconds')
     order by due,tier,id limit 31`;
+  // Another anchor can include us while our SELECT is outstanding. Only
+  // callers sharing actual work wait. Unrelated scans remain concurrent.
+  if (pending.has(row.id)) {
+    await pending.get(row.id);
+    return readPacket();
+  }
   const plan = exchangePlan(
     anchor,
-    others.flatMap((r) => marketJob(r) ?? []),
+    others.flatMap((r) => (pending.has(r.id) ? [] : (marketJob(r) ?? []))),
   );
   if (!plan) return null;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  for (const job of plan.jobs) pending.set(job.id, promise);
+  try {
+    return await dispatch(db, p, plan, row.id);
+  } finally {
+    for (const job of plan.jobs) pending.delete(job.id);
+    resolve();
+  }
+}
+async function dispatch(
+  db: Sql,
+  p: Provider,
+  plan: NonNullable<ReturnType<typeof exchangePlan>>,
+  anchor: string,
+) {
   const observed = new Date().toISOString();
   const results = new Map<
     string,
@@ -195,11 +228,11 @@ export async function sharedCex(
       fingerprint: job.fingerprint,
       rows: slice.map((r) => r.ticker),
       times: slice.map((r) => r.observed),
-      pages: job.id === row.id ? pages : 0,
+      pages: job.id === anchor ? pages : 0,
       partial,
       shared: true,
     };
-    if (slice.length || job.id === row.id)
+    if (slice.length || job.id === anchor)
       packets.push({ id: "cex-batch:" + job.id, data: packet });
   }
   const diagnostics = {
@@ -231,6 +264,8 @@ export async function sharedCex(
        select id,data from jsonb_to_recordset(${JSON.stringify(records)}::text::jsonb) as v(id text,data jsonb)
        on conflict(id) do update set data=excluded.data,at=now()`;
   });
-  const current = packets.find((packet) => packet.id === key)!;
+  const current = packets.find(
+    (packet) => packet.id === "cex-batch:" + anchor,
+  )!;
   return { ...current.data, diagnostics };
 }

@@ -1,3 +1,9 @@
+import { NextRequest } from "next/server";
+import { GET } from "../src/app/api/[...path]/route";
+import { stockStep } from "../src/worker/stock";
+import { stockPage, stockHistory } from "../src/db/stock";
+import { watchlist } from "../src/db/watchlist";
+import { tradingDate } from "../src/lib/tradfi";
 import { proof, rawPool } from "./pool-fixture";
 import { beforeAll, afterAll, afterEach, it, expect, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
@@ -236,6 +242,225 @@ it("persists a full scan atomically, pages once and serves filters/history witho
   ).toEqual(original);
   expect(await db`select * from rwabit.sample`).toHaveLength(2);
 });
+it("keeps stock and inactive route watch rows with native history and uses only cached comparisons on reads", async () => {
+  const [closed] =
+    await db`select id from rwabit.route where closed is not null limit 1`;
+  const saved = await watchlist(
+    new URLSearchParams("kind=routes&ids=" + closed.id),
+  );
+  expect(saved.items[0]).toMatchObject({ status: "Inactive", asset: "nvidia" });
+  expect(saved.items[0].trend).toHaveLength(30);
+  const stocks = await watchlist(new URLSearchParams("kind=stocks&ids=nvidia"));
+  expect(stocks.items[0].status).toBe("Current");
+  expect(stocks.items[0].trend.some((v) => v !== null)).toBe(true);
+  const leader = new Provider(db, true);
+  const day = (n: number) => tradingDate(Date.now() + n * 86400000);
+  const network = vi.fn(async (input: URL) => {
+    if (input.pathname.endsWith("calendar"))
+      return Response.json(
+        [-1, 1, 2].map((n) => ({
+          date: day(n),
+          open: "09:30",
+          close: "16:00",
+        })),
+      );
+    if (input.pathname.endsWith("assets"))
+      return Response.json([
+        {
+          id: "instrument",
+          name: "NVIDIA Corporation Common Stock",
+          class: "us_equity",
+          status: "active",
+          symbol: "NVDA",
+          exchange: "NASDAQ",
+        },
+      ]);
+    if (
+      input.pathname.endsWith("snapshots") &&
+      input.searchParams.get("symbols") === "NVDA" &&
+      input.searchParams.get("feed") === "iex"
+    )
+      return Response.json({
+        NVDA: { dailyBar: { t: day(-1) + "T12:00:00Z", c: 100 } },
+      });
+    throw Error("Unexpected request");
+  });
+  vi.stubGlobal("fetch", network);
+  await stockStep(db, leader);
+  expect(network).not.toHaveBeenCalled();
+  vi.stubEnv("TRADFI_ENABLED", "true");
+  vi.stubEnv("TRADFI_DISPLAY_APPROVED", "true");
+  vi.stubEnv("TRADFI_REDISTRIBUTION_CONFIRMED", "true");
+  vi.stubEnv("ALPACA_API_KEY", "test");
+  vi.stubEnv("ALPACA_API_SECRET", "test");
+  await stockStep(db, leader);
+  await stockStep(db, new Provider(db, true));
+  expect(network).toHaveBeenCalledTimes(3);
+  const page = await stockPage(
+    new URLSearchParams("q=nvda&direction=discount"),
+  );
+  expect(page.summary.session).toBe("Closed");
+  expect(page.items[0]).toMatchObject({
+    status: "Previous close",
+    premium: "-2",
+  });
+  expect(page.items[0].trend).toContain(-2);
+  const request = (suffix: string) => {
+    const url = new URL("http://localhost/api/" + suffix);
+    return GET(new NextRequest(url), {
+      params: Promise.resolve({ path: url.pathname.slice(5).split("/") }),
+    });
+  };
+  const response = await request(
+    "opportunities?mode=tradfi&q=nvda&direction=discount",
+  );
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect((await response.json()).items[0]).toMatchObject({
+    reference: { price: "100" },
+    leg: { price: "98" },
+    premium: "-2",
+    status: "Previous close",
+  });
+  const path =
+    "tradfi/nvidia/history?range=1h&market=" +
+    encodeURIComponent(page.items[0].id);
+  expect((await (await request(path)).json()).points.at(-1)).toMatchObject({
+    spread: -2,
+  });
+  vi.stubEnv("TRADFI_REDISTRIBUTION_CONFIRMED", "false");
+  expect((await request(path)).status).toBe(404);
+  expect((await (await request("tradfi/nvidia")).json()).items).toEqual([]);
+  vi.stubEnv("TRADFI_REDISTRIBUTION_CONFIRMED", "true");
+  const history = await stockHistory(
+    "nvidia",
+    new URLSearchParams({ market: page.items[0].id, range: "7d" }),
+  );
+  expect(history?.points.at(-1)).toMatchObject({
+    low: 100,
+    high: 98,
+    spread: -2,
+    previousClose: true,
+  });
+  expect(
+    (await stockPage(new URLSearchParams("groups=DEX&minSpread=1"))).total,
+  ).toBe(0);
+  expect(network).toHaveBeenCalledTimes(3);
+  vi.stubEnv("TRADFI_DISPLAY_APPROVED", "false");
+  expect((await stockPage(new URLSearchParams())).items).toEqual([]);
+  expect(
+    await stockHistory(
+      "nvidia",
+      new URLSearchParams({ market: page.items[0].id }),
+    ),
+  ).toBeNull();
+});
+it("commits paged IEX history in PostgreSQL, resumes without a refetch and never invents token samples", async () => {
+  const { stockHistoryStep } = await import("../src/worker/stock-history");
+  for (const key of [
+    "TRADFI_ENABLED",
+    "TRADFI_DISPLAY_APPROVED",
+    "TRADFI_REDISTRIBUTION_CONFIRMED",
+  ])
+    vi.stubEnv(key, "true");
+  vi.stubEnv("ALPACA_API_KEY", "fixture");
+  vi.stubEnv("ALPACA_API_SECRET", "fixture");
+  const start = Math.floor(Date.now() / 3600000) * 3600000 - 7200000;
+  const sessions = [
+    { date: tradingDate(start), open: start, close: start + 3600000 },
+  ];
+  await db`insert into rwabit.control(id,data) values('stock-history-calendar',${JSON.stringify({ checked: Date.now(), sessions })}::text::jsonb)`;
+  const feed = vi.fn(async (input: URL) => {
+    const next = input.searchParams.has("page_token");
+    return Response.json({
+      bars: {
+        NVDA: [
+          {
+            t: new Date(start + (next ? 1800000 : 0)).toISOString(),
+            c: next ? 104 : 102,
+          },
+        ],
+      },
+      next_page_token: next ? null : "next",
+    });
+  });
+  vi.stubGlobal("fetch", feed);
+  const step = async () => {
+    await db`update rwabit.control set data='{}' where id='stock-history'`;
+    await stockHistoryStep(db, new Provider(db, true));
+  };
+  await step();
+  expect(
+    await db`select id from rwabit.control where id like 'stock-history-job:%' and data->>'page'='next'`,
+  ).toHaveLength(2);
+  await step();
+  await step();
+  expect(feed).toHaveBeenCalledTimes(4);
+  expect(
+    await db`select id from rwabit.control where id like 'stock-history-job:%'`,
+  ).toHaveLength(0);
+  const detail = await stockPage(new URLSearchParams(), "nvidia");
+  const history = await stockHistory(
+    "nvidia",
+    new URLSearchParams({ market: detail.items[0].id, range: "30d" }),
+  );
+  expect(history?.points.find((p) => p.time === start)).toMatchObject({
+    low: 104,
+    lowTime: start + 1800000,
+    high: null,
+    spread: null,
+    stockBar: true,
+  });
+});
+it("records regular session USD pairs, persists backoff and leaves CoinGecko accounting untouched", async () => {
+  vi.stubEnv("TRADFI_ENABLED", "true");
+  vi.stubEnv("TRADFI_DISPLAY_APPROVED", "true");
+  vi.stubEnv("TRADFI_REDISTRIBUTION_CONFIRMED", "true");
+  vi.stubEnv("ALPACA_API_KEY", "fixture");
+  vi.stubEnv("ALPACA_API_SECRET", "fixture");
+  const now = Date.now();
+  const calendar = {
+    checked: now,
+    sessions: [-1, 0, 1].map((offset) => ({
+      date: tradingDate(now + offset * 86400000),
+      open: now + offset * 86400000 - 3600000,
+      close: now + offset * 86400000 + 3600000,
+    })),
+  };
+  const before = await db`select used,attempts from rwabit.quota`;
+  await db`update rwabit.control set data=${JSON.stringify(calendar)}::text::jsonb where id='stock-calendar'`;
+  const due = async () => {
+    await db`update rwabit.control set data='{}' where id='stock-job'`;
+    await db`update rwabit.control set at=now()-interval '10 minutes' where id in ('stock-ref:nvidia','stock-sampled')`;
+  };
+  await due();
+  const feed = vi.fn(async () =>
+    Response.json({
+      NVDA: { latestTrade: { p: 102, t: new Date(now).toISOString() } },
+    }),
+  );
+  vi.stubGlobal("fetch", feed);
+  await stockStep(db, new Provider(db, true));
+  expect(feed).toHaveBeenCalledTimes(1);
+  const series =
+    await db`select point from rwabit.control c cross join lateral jsonb_each(c.data) r(k,point) where c.id like 'stock-5m:%' and point->>0='102'`;
+  expect(series.length).toBeGreaterThan(0);
+  expect(series[0].point[4]).toBe(false);
+  await due();
+  feed.mockResolvedValueOnce(
+    new Response(null, { status: 429, headers: { "retry-after": "600" } }),
+  );
+  await stockStep(db, new Provider(db, true));
+  await stockStep(db, new Provider(db, true));
+  expect(feed).toHaveBeenCalledTimes(2);
+  const [state] =
+    await db`select data from rwabit.control where id='stock-job'`;
+  expect(state.data.failures).toBe(1);
+  expect(state.data.next).toBeGreaterThanOrEqual(now + 600000);
+  expect(state.data.reason).toBe("snapshots HTTP 429");
+  expect(await db`select used,attempts from rwabit.quota`).toEqual(before);
+});
+
 it("enforces verified reads for legacy assets and links, quote selection and warnings independent of unknown volume", async () => {
   await db`insert into rwabit.asset(id,name,symbol,tokens,data) values('private-pre-ipo','Private','P','[{"mint":"legacy"}]','{}')`;
   expect(await asset("private-pre-ipo")).toBeNull();
@@ -458,6 +683,25 @@ it("parses both token programs, aggregates precise holdings and rejects invalid 
   );
   expect(send).toHaveBeenCalledTimes(programs.length);
   await expect(balances("invalid", send)).rejects.toThrow();
+  vi.stubGlobal("fetch", send);
+  const { GET } = await import("../src/app/api/[...path]/route");
+  const { NextRequest } = await import("next/server");
+  const res = await GET(
+    new NextRequest("http://localhost/api/portfolio?address=" + owner),
+    { params: Promise.resolve({ path: ["portfolio"] }) },
+  );
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  expect(res.status).toBe(200);
+  const { items } = await res.json();
+  expect(items[0]).toMatchObject({
+    assetName: "NVIDIA",
+    assetSymbol: "NVDA",
+    asset: "nvidia",
+    token: { mint },
+    quantity: "20000000000.000000002",
+  });
+  expect(items[0]).toHaveProperty("assetImage");
+  expect(send).toHaveBeenCalledTimes(programs.length * 2);
 });
 it("reduces DB traffic when projected monthly egress reaches 4 GB", () => {
   expect(egressPolicy(1e9, 10, 30).status).toBe("warning");
@@ -555,11 +799,20 @@ it("reserves recurring and discovery starts under sustained backlog and counts c
   expect(
     await db`select id from rwabit.control where id='initial-market-discovery-completed'`,
   ).toHaveLength(0);
-  const turns = [];
-  for (let i = 0; i < 8; i++) turns.push(await claimDue(db));
+  const { recoveryAssets } = await import("../src/worker/queue");
+  await db`update rwabit.asset set scanned=now()-interval '1 hour' where id='nvidia'`;
+  const cohort = await recoveryAssets(db);
+  expect(cohort).toContain("nvidia");
+  const turns = await Promise.all(
+    Array.from({ length: 4 }, () => claimDue(db, cohort)),
+  );
+  expect(new Set(turns.map((r) => r.id)).size).toBe(4);
+  expect(turns.find((r) => r.id === "nvidia")?.recovery).toBeTruthy();
+  expect(cohort).not.toContain("nvidia");
+  for (let i = 0; i < 4; i++) turns.push(await claimDue(db));
   const lanes = turns.map((r) => r.lane);
   expect(new Set(lanes)).toEqual(
-    new Set(["priority", "discovery", "background"]),
+    new Set(["priority", "discovery", "background", "recurring"]),
   );
   expect(lanes.filter((l) => l === "priority").length).toBeGreaterThan(
     lanes.length / 2,
@@ -572,6 +825,13 @@ it("reserves recurring and discovery starts under sustained backlog and counts c
   for (const id of ["background1", "ultra1", "dormant1", "nvidia"])
     expect(selected.has(id)).toBe(true);
   expect(await claimDue(db)).toBeUndefined();
+  // Even after the old two-minute hold expires, an active claim cannot be stolen.
+  await db`update rwabit.asset set due=now()-interval '10 minutes' where id='nvidia'`;
+  expect(await claimDue(db)).toBeUndefined();
+  const { restoreClaims } = await import("../src/worker/queue");
+  expect(await restoreClaims(db)).toBe(selected.size);
+  expect(await restoreClaims(db)).toBe(0);
+  await db`update rwabit.asset set due=now()+interval '1 day'`;
   await db`update rwabit.asset set schedule='{"firstInspected":"fixture"}' where id like 'discovery%'`;
   await announceDiscovery(db);
   await announceDiscovery(db);
@@ -748,6 +1008,20 @@ it("shares exchanges across overlapping market sets and reuses persisted packets
     batchStatements,
     batchPersistenceMs: Math.round(performance.now() - started),
   });
+  await db`delete from rwabit.control where id like 'cex-batch:%'`;
+  get.mockClear();
+  const anchors =
+    await db`select * from rwabit.asset where id=any(${db.array(ids)}::text[])`;
+  const concurrent = await Promise.all(
+    anchors.map((r) => sharedCex(db, provider, r, r.id)),
+  );
+  expect(
+    concurrent
+      .flatMap((p) => p?.rows ?? [])
+      .map(key)
+      .sort(),
+  ).toEqual(baseline.map(key).sort());
+  expect(get).toHaveBeenCalledTimes(3);
   await db`delete from rwabit.control where id like 'cex-batch:%'`;
   get.mockClear();
   get.mockImplementation(async (path) => {
@@ -1436,4 +1710,43 @@ it("serves cross-issuer scans, details and retained prices without provider requ
   await db`update rwabit.asset set name='Example Class B' where id=${stock.id}`;
   expect(await issuerDetail(stock.id)).toBeNull();
   expect(network).not.toHaveBeenCalled();
+});
+
+it("counts the original UTC minute even when SQL commits after a minute boundary", async () => {
+  const { workerStatus } = await import("../src/worker/status");
+  const { rebalance } = await import("../src/worker/ranking");
+
+  await db`delete from rwabit.control where id like 'worker-minute:%' or id='worker-runtime'`;
+  await db`insert into rwabit.control(id,data) values('worker-runtime',
+      jsonb_build_object('startedAt',now()-interval '6 minutes','stoppedAt',now()))`;
+  await db`insert into rwabit.control(id,at,data)
+      select 'worker-minute:'||to_char((now() at time zone 'UTC')-i*interval '1 minute','YYYY-MM-DD"T"HH24:MI'),
+      now(),jsonb_build_object('busyMs',60000,'successful',n,'recurringCompleted',n)
+      from (values (5,1),(4,3),(3,5),(2,7),(1,8),(0,7)) b(i,n)`;
+  expect(
+    (await workerStatus(db)).throughput.completeActiveMinutes,
+  ).toMatchObject({
+    minutes: 5,
+    successful: 24,
+    recurringPerMinute: 4.8,
+  });
+  await rebalance(db, true);
+  const [row] = await db`select data from rwabit.control where id='tier-plan'`;
+  expect(row.data.capacityEvidence).toMatchObject({
+    minutes: 5,
+    successes: 24,
+  });
+});
+
+it("keeps the last free slot available for approaching HOT work but honors overdue lane service", async () => {
+  const { claimDue } = await import("../src/worker/queue");
+  await db`update rwabit.asset set due=now()+interval '2 hours',schedule=schedule-'claimedDue'`;
+  await db`insert into rwabit.asset(id,name,symbol,tier,data,verified,tokens,schedule,due)
+    select 'slot-'||i,'Slot','HOT'||i,0,jsonb_build_object('listing',jsonb_build_object('expires',now()+interval '1 day')),true,'[{"id":"fixture"}]'::jsonb,
+    case when i=0 then '{"markets":2}'::jsonb else jsonb_build_object('claimedDue',now()) end, now()+interval '12 seconds' from generate_series(0,3) i`;
+  await db`insert into rwabit.asset(id,name,symbol,tier,data,verified,schedule,due) values('slot-cold','Slot','SLOT',2,jsonb_build_object('listing',jsonb_build_object('expires',now()+interval '1 day')),true,'{"assigned":true,"markets":2}',now())`;
+  await db`insert into rwabit.control(id,data) values('queue-service',jsonb_build_object('recurring',${Date.now()}::bigint)) on conflict(id) do update set data=excluded.data`;
+  expect(await claimDue(db)).toBeUndefined();
+  await db`update rwabit.control set data='{}' where id='queue-service'`;
+  expect((await claimDue(db)).id).toBe("slot-cold");
 });

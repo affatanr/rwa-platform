@@ -1,0 +1,184 @@
+.tradfiTable {
+  min-width: 1120px;
+}
+.tradfiTable th:nth-child(3) {
+  min-width: 190px;
+}
+.tradfiTable th:nth-child(4) {
+  min-width: 165px;
+}
+.tradfiTable td small,
+.tradfiMarketLabel small,
+.tradfiPremium small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.tradfiMarketLabel {
+  display: block;
+}
+.tradfiMarketLabel b {
+  font-size: 12px;
+}
+.tradfiMarketLabel b .muted {
+  font-size: 10px;
+  font-weight: 400;
+}
+.tradfiPremium {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tradfiWarning,
+.tradfiTable td small.tradfiWarning {
+  color: var(--orange);
+}
+.tradfiDetail > .panel,
+.tradfiDetail > .detailGrid,
+.tradfiDetail > .metrics {
+  margin-bottom: 16px;
+}
+.tradfiMarketSelect {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+.tradfiMarketSelect label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tradfiMarketSelect select {
+  min-width: 180px;
+  max-width: 100%;
+}
+.tradfiDetail .tradfiMarketLabel {
+  margin-top: 12px;
+}
+.tradfiPrice {
+  display: block;
+  font-size: 27px;
+  font-variant-numeric: tabular-nums;
+}
+.tradfiPrice small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.tradfiMetrics .metric strong {
+  font-size: 23px;
+}
+.tradfiMetrics .tradfiPremium small {
+  font-size: 11px;
+}
+@media (max-width: 600px) {
+  .tradfiMarketSelect {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .tradfiMarketSelect label {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .tradfiMarketSelect select {
+    width: 100%;
+    min-height: 40px;
+  }
+  .tradfiDetail .panelTitle {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+}
+.tradfiDetail {
+  min-width: 0;
+}
+.tradfiMarketsHeading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+}
+.tradfiMarketsHeading h2 {
+  margin: 0 0 6px;
+}
+.tradfiMarketsHeading .subtitle {
+  max-width: 72ch;
+  margin: 0;
+}
+.tradfiMarketsHeading label {
+  display: grid;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.tradfiMarketsTable {
+  min-width: 1160px;
+}
+.tradfiMarketsTable td small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 4px;
+}
+.tradfiMarketsTable td small.tradfiWarning {
+  color: var(--orange);
+}
+.tradfiMarketsTable .tradfiSelectedMarket {
+  background: color-mix(in srgb, var(--orange) 9%, transparent);
+  box-shadow: inset 3px 0 var(--orange);
+}
+.tradfiMarketChoice {
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.tradfiMarketChoice:hover b {
+  text-decoration: underline;
+}
+.tradfiMarketChoice:focus-visible,
+.tradfiMarkets .tableScroll:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: -2px;
+}
+.tradfiPool {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tradfiMarkets > .pager {
+  padding: 12px 16px;
+}
+@media (max-width: 600px) {
+  .tradfiMarketsHeading {
+    flex-direction: column;
+  }
+  .tradfiMarketsHeading label,
+  .tradfiMarketsHeading select {
+    width: 100%;
+  }
+  .tradfiMarketsHeading select {
+    min-height: 40px;
+  }
+}
+.tradfiToolbar .toolActions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.tradfiToolbar .toolActions > select {
+  max-width: 100%;
+}

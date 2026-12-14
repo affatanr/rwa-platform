@@ -33,6 +33,7 @@ export async function balances(owner: string, send: typeof fetch = fetch) {
       process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com",
       {
         method: "POST",
+        redirect: "error",
         headers: { "content-type": "application/json" },
         signal: AbortSignal.timeout(8000),
         body: JSON.stringify({

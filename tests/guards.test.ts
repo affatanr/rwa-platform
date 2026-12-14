@@ -1,5 +1,6 @@
 import { it, expect, vi, afterEach } from "vitest";
-import { AlpacaReference, premium } from "../src/lib/tradfi";
+import { stockConfigured } from "../src/worker/stock";
+import { premium } from "../src/lib/tradfi";
 import { applyUnits, type UnitReview } from "../src/worker/units";
 import { forecast } from "../src/worker/schedule";
 import { https, tokensOf, legsOf } from "../src/worker/normalize";
@@ -12,7 +13,7 @@ it("keeps the unlicensed stock feed offline", async () => {
   vi.stubEnv("TRADFI_ENABLED", "false");
   const network = vi.fn();
   vi.stubGlobal("fetch", network);
-  expect(await new AlpacaReference().quotes([])).toEqual([]);
+  expect(stockConfigured()).toBe(false);
   expect(network).not.toHaveBeenCalled();
 });
 it("uses signed premiums with a fresh real stock reference and open market", () => {

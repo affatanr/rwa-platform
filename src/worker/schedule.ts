@@ -253,6 +253,7 @@ export function fitCapacity(
     measuredBusyJobsPerMinute: jobsPerMinute,
     reservedDiscoveryJobsPerMinute: serviceSlot,
     fixedBackgroundJobsPerMinute: fixed,
-    capacityOverload: fixed >= capacity,
+    capacityOverload: true,
+    fixedCapacityOverload: fixed >= capacity,
   };
 }

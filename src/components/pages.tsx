@@ -6,26 +6,23 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import Link from "next/link";
-import {
-  ArrowLeft,
-  Search,
-  Wallet,
-  ArrowUpRight,
-  Star,
-  Share2,
-  ChevronRight,
-} from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
-import Decimal from "decimal.js";
+import { Search, ArrowUpRight, Share2, ChevronRight } from "lucide-react";
 import { lowVolume, volumeWarning } from "@/lib/quality";
-import { pendingCoverage, useRead, useLocal, stamp, duration } from "./state";
-import { AssetName, Empty, Pager, StarButton, OutLink } from "./ui";
-import { LegLine } from "./scanner";
-import { useWallet } from "./wallet";
+import { pendingCoverage, useRead, stamp, duration } from "./state";
+import {
+  AssetName,
+  Empty,
+  Pager,
+  StarButton,
+  OutLink,
+  BackButton,
+  StockLogo,
+} from "./ui";
+import { LegLine } from "./market-cells";
 import { Chart } from "./charts";
-import { estimate, money, pct } from "@/lib/money";
+import { money, pct } from "@/lib/money";
 import type { IssuerPage } from "@/lib/cross-types";
-import type { AssetRow, Leg, Page, Pair, Point, Token } from "@/lib/model";
+import type { AssetRow, Leg, Page, Pair, Point } from "@/lib/model";
 function Heading({
   title,
   children,
@@ -324,11 +321,61 @@ function RelatedIssuers({ id }: { id: string }) {
           </Link>
         </div>
       ))}
-      <small>
-        Indicative, unnormalized token prices. Different issuer products are not
-        interchangeable.
-      </small>
     </>
+  );
+}
+
+function RelatedTradfi({ id }: { id: string }) {
+  const result = useRead<{
+    items: {
+      id: string;
+      leg: Leg;
+      reference: { price: string } | null;
+      status: string;
+      premium: string | null;
+    }[];
+  }>("tradfi/" + encodeURIComponent(id));
+  const href = "/tradfi/" + encodeURIComponent(id);
+  if (!result.data?.items.length)
+    return (
+      <div className="listing">
+        <span role="status">
+          {result.isLoading
+            ? "Loading stock comparisons…"
+            : result.isError
+              ? "Stock reference temporarily unavailable."
+              : "No available stock reference."}
+        </span>
+        <Link className="external" href={href}>
+          View stock comparison <ChevronRight size={14} />
+        </Link>
+      </div>
+    );
+  return (
+    <div className="detailTradfiList">
+      {result.data.items.map((item) => (
+        <div className="listing" key={item.id}>
+          <LegLine l={item.leg} />
+          <span className="detailTradfiValue">
+            <small>Stock reference · {item.status}</small>
+            <b>{money(item.reference?.price)}</b>
+          </span>
+          <span className="detailTradfiValue">
+            <small>Premium / discount</small>
+            <b>
+              {item.premium != null && Number(item.premium) > 0 ? "+" : ""}
+              {pct(item.premium)}
+            </b>
+          </span>
+          <Link
+            className="external"
+            href={href + "?market=" + encodeURIComponent(item.id)}
+          >
+            Compare <ChevronRight size={14} />
+          </Link>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -358,7 +405,7 @@ export function AssetDetail({ id }: { id: string }) {
               : "Asset unavailable"
         }
       >
-        <Link href="/assets">Back to catalog</Link>
+        <BackButton href="/assets">Back to catalog</BackButton>
       </Empty>
     );
   const points = (chart.data?.prices || []).flatMap(([time, low], i, list) => {
@@ -369,17 +416,18 @@ export function AssetDetail({ id }: { id: string }) {
   });
   return (
     <>
-      <Link className="back" href="/assets">
-        <ArrowLeft size={14} /> Stock catalog
-      </Link>
+      <BackButton href="/assets">Stock catalog</BackButton>
       <div className="titleRow">
-        <div>
-          <h1>
-            {a.name} <small>{a.symbol}</small>
-          </h1>
-          <p className="subtitle">
-            Tokenized market aggregate · {stamp(a.source)}
-          </p>
+        <div className="detailStockIdentity">
+          <StockLogo image={a.image} symbol={a.symbol} />
+          <div>
+            <h1>
+              {a.name} <small>{a.symbol}</small>
+            </h1>
+            <p className="subtitle">
+              Tokenized market aggregate · {stamp(a.source)}
+            </p>
+          </div>
         </div>
         <StarButton id={id} kind="stocks" />
       </div>
@@ -460,7 +508,7 @@ export function AssetDetail({ id }: { id: string }) {
         {mode === "issuer" ? (
           <RelatedIssuers id={id} />
         ) : mode !== "exchange" ? (
-          <p className="muted">Coming soon</p>
+          <RelatedTradfi id={id} />
         ) : related.data?.items.length ? (
           <RouteLinks items={related.data.items} />
         ) : (
@@ -478,6 +526,11 @@ function LegCard({ l, label }: { l: Leg; label: string }) {
         {l.name} <em>{l.kind}</em>
       </h2>
       <strong className="big">{money(l.price)}</strong>
+      {lowVolume(l.volume) && (
+        <small className="detailInlineWarning" title={volumeWarning}>
+          Low reported volume
+        </small>
+      )}
       <p>
         {l.symbol}/{l.quote} · {l.issuer}
       </p>
@@ -523,7 +576,6 @@ export function Detail({ id }: { id: string }) {
   const h = useRead<{ points: Point[]; resolution: number }>(
     "opportunities/" + encodeURIComponent(id) + "/history?range=" + range,
   );
-  const [cost, set] = useState(["", "", ""]);
   const p = r.data;
   if (!p)
     return (
@@ -536,13 +588,11 @@ export function Detail({ id }: { id: string }) {
               : "Route unavailable or expired"
         }
       >
-        Closed routes are retained for 30 days.{" "}
-        <Link href="/">Back to scanner</Link>
+        <BackButton href="/">Back to scanner</BackButton>
       </Empty>
     );
   const points = h.data?.points || [],
     spreads = points.flatMap((x) => (x.spread === null ? [] : [x.spread]));
-  const net = estimate(p.spread, cost[0], cost[1], cost[2]);
   const stale = [p.low, p.high].some((l) => {
     const trade = r.dataUpdatedAt - Date.parse(l.at),
       observed = r.dataUpdatedAt - Date.parse(l.observed);
@@ -559,22 +609,23 @@ export function Detail({ id }: { id: string }) {
   });
   return (
     <>
-      <Link className="back" href={"/?mode=" + p.mode}>
-        <ArrowLeft size={14} /> Back to scanner
-      </Link>
+      <BackButton href={"/?mode=" + p.mode}>Back to scanner</BackButton>
       <div className="titleRow">
-        <div>
-          <h1>{p.symbol} price comparison</h1>
-          <p className="subtitle">
-            {p.closed
-              ? "Closed route"
-              : stale
-                ? "Stale observations"
-                : p.mode === "issuer"
-                  ? "Reference only"
-                  : "Indicative same-token spread"}{" "}
-            · {p.name}
-          </p>
+        <div className="detailStockIdentity">
+          <StockLogo image={p.image} symbol={p.symbol} />
+          <div>
+            <h1>{p.symbol} price comparison</h1>
+            <p className="subtitle">
+              {p.closed
+                ? "Closed route"
+                : stale
+                  ? "Stale observations"
+                  : p.mode === "issuer"
+                    ? "Reference only"
+                    : "Indicative same-token spread"}{" "}
+              · {p.name}
+            </p>
+          </div>
         </div>
         <div className="inline">
           <StarButton id={id} kind="routes" />
@@ -584,9 +635,6 @@ export function Detail({ id }: { id: string }) {
           />
         </div>
       </div>
-      {lowVolume(p.low.volume, p.high.volume) && (
-        <p className="volumeNotice">{volumeWarning}</p>
-      )}
       <div className="detailGrid">
         <LegCard l={p.low} label="First leg" />
         <LegCard l={p.high} label="Second leg" />
@@ -648,273 +696,6 @@ export function Detail({ id }: { id: string }) {
           </Empty>
         )}
       </section>
-      {p.mode === "exchange" && (
-        <section className="panel padded">
-          <h2>Estimate net spread</h2>
-          <div className="fields">
-            {[
-              "Capital ($)",
-              "Total proportional costs (%)",
-              "Fixed costs ($)",
-            ].map((n, i) => (
-              <label className="field" key={n}>
-                {n}
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={cost[i]}
-                  onChange={(e) =>
-                    set(cost.map((s, j) => (j === i ? e.target.value : s)))
-                  }
-                />
-              </label>
-            ))}
-          </div>
-          <div className="calcSummary">
-            <span>
-              Current gross spread <b>{pct(p.spread)}</b>
-            </span>
-            <span>
-              Estimated gross profit <b>{money(net?.gross)}</b>
-            </span>
-            <span>
-              Total estimated costs <b>{money(net?.costs)}</b>
-            </span>
-          </div>
-          <p>
-            Estimated net{" "}
-            <b>
-              {money(net?.usd)} · {pct(net?.pct)}
-            </b>
-          </p>
-          <small>
-            Based on entered costs and observed last trades. Execution and
-            slippage are unverified.
-          </small>
-        </section>
-      )}
-    </>
-  );
-}
-export function Watchlist() {
-  const [stocks] = useLocal<string[]>("stocks", []),
-    [routes] = useLocal<string[]>("routes", []),
-    [q, setQ] = useState(""),
-    [kind, setKind] = useState("stocks");
-  const ids = kind === "stocks" ? stocks : routes;
-  const result = useRead<{
-    items: { id: string; label: string; status: string }[];
-  }>("watchlist?kind=" + kind + "&ids=" + ids.join(","), ids.length > 0);
-  const items = ids
-    .map(
-      (id) =>
-        result.data?.items.find((x) => x.id === id) || {
-          id,
-          label: id,
-          status: result.isLoading
-            ? "Loading…"
-            : result.isError
-              ? "Temporarily unavailable"
-              : result.data?.coverage === "pending"
-                ? pendingCoverage
-                : "Inactive or expired",
-        },
-    )
-    .filter((i) => i.label.toLowerCase().includes(q.toLowerCase()));
-  return (
-    <>
-      <Heading title="Watchlist">
-        Your saved stocks and routes, stored in this browser.
-      </Heading>
-      <section className="panel">
-        <div className="tabs">
-          {["stocks", "routes"].map((k) => (
-            <button
-              className={k === kind ? "active" : ""}
-              key={k}
-              onClick={() => setKind(k)}
-            >
-              {k === "stocks" ? "Stocks" : "Routes"} ·{" "}
-              {k === "stocks" ? stocks.length : routes.length}
-            </button>
-          ))}
-        </div>
-        <div className="toolbar">
-          <label className="search">
-            <Search size={15} />
-            <input
-              aria-label="Search watchlist"
-              placeholder="Search watchlist…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-          </label>
-        </div>
-        {items.length ? (
-          items.map((i) => (
-            <div className="listing" key={i.id}>
-              <StarButton
-                id={i.id}
-                kind={kind === "stocks" ? "stocks" : "routes"}
-              />
-              <Link
-                href={
-                  "/" +
-                  (kind === "stocks" ? "assets" : "opportunities") +
-                  "/" +
-                  encodeURIComponent(i.id)
-                }
-              >
-                {i.label}
-              </Link>
-              <small>{i.status}</small>
-            </div>
-          ))
-        ) : (
-          <Empty title={q ? "No matches" : "No saved " + kind}>
-            <Star size={13} /> Star a stock or route to follow it here.
-          </Empty>
-        )}
-      </section>
-    </>
-  );
-}
-type Holding = {
-  asset: string;
-  token: Token;
-  quantity: string;
-  value: string | null;
-  high: Leg | null;
-};
-export function Portfolio() {
-  const w = useWallet(),
-    qc = useQueryClient(),
-    r = useRead<{ items: Holding[] }>(
-      "portfolio?address=" + w.address,
-      !!w.address,
-    );
-  const rows = r.data?.items || [],
-    valued = rows.filter((i) => i.value !== null);
-  return (
-    <>
-      <Heading title="Portfolio">
-        Public Solana holdings matched to the exact token mint.
-      </Heading>
-      {!w.address ? (
-        <section className="panel">
-          <Empty title="View your tokenized-stock holdings">
-            Connect a wallet or enter a public address to compare the highest
-            observed price for each held token.
-          </Empty>
-          <div className="centerAction">
-            <button className="btn primary" onClick={w.show}>
-              <Wallet size={15} />
-              Connect wallet
-            </button>
-          </div>
-        </section>
-      ) : (
-        <section className="panel">
-          <div className="panelTitle">
-            <div>
-              <small>
-                {r.data?.coverage === "pending"
-                  ? pendingCoverage
-                  : "Valued holdings · " +
-                    valued.length +
-                    "/" +
-                    rows.length +
-                    " priced"}
-              </small>
-              <h2>
-                {valued.length
-                  ? money(
-                      valued
-                        .reduce((s, i) => s.plus(i.value!), new Decimal(0))
-                        .toString(),
-                    )
-                  : "—"}
-              </h2>
-              <code>{w.address}</code>
-            </div>
-            <button
-              className="btn"
-              onClick={() => {
-                w.disconnect();
-                qc.removeQueries({
-                  predicate: (x) =>
-                    String(x.queryKey[1]).startsWith("portfolio?"),
-                });
-              }}
-            >
-              Disconnect
-            </button>
-          </div>
-          <div className="tableScroll">
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    "Token / issuer",
-                    "Quantity",
-                    "Indicative value",
-                    "Highest price",
-                    "Highest price on",
-                    "Last trade",
-                    "Market",
-                  ].map((s) => (
-                    <th key={s}>{s}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((i) => (
-                  <tr key={i.token.mint}>
-                    <td>
-                      <Link href={"/assets/" + i.asset}>{i.token.symbol}</Link>
-                      <small>{i.token.issuerName}</small>
-                    </td>
-                    <td>{i.quantity}</td>
-                    <td>{money(i.value)}</td>
-                    <td>{money(i.high?.price)}</td>
-                    <td>
-                      {i.high?.name || "Unpriced"} {i.high?.kind}
-                    </td>
-                    <td>{i.high ? stamp(i.high.at) : "—"}</td>
-                    <td>
-                      <OutLink url={i.high?.url || null}>View</OutLink>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {!rows.length && (
-            <Empty
-              title={
-                r.isLoading
-                  ? "Reading public balances"
-                  : r.isError
-                    ? "Wallet data unavailable"
-                    : r.data?.coverage === "pending"
-                      ? pendingCoverage
-                      : "No recognized stock tokens"
-              }
-            >
-              {r.isError
-                ? "The public RPC or market snapshot is unavailable."
-                : r.data?.coverage === "pending"
-                  ? "Portfolio recognition resumes when verified market coverage is available."
-                  : "Balances include SPL Token and Token-2022 accounts."}
-            </Empty>
-          )}
-        </section>
-      )}
-      <p className="notice">
-        Highest observed prices are indicative. CEX deposit and withdrawal
-        availability is unknown.
-      </p>
     </>
   );
 }

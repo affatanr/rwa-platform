@@ -172,7 +172,15 @@ export function tradesOf(
     );
     if (current.length !== 1) continue;
     const proof = current[0];
-    const id = idFor(asset, token.id, token.mint, a.pool_dex, "v2", quote[0]);
+    const id = idFor(
+      asset,
+      token.id,
+      token.mint,
+      a.pool_dex,
+      "v3",
+      quote[0],
+      proof.pool,
+    );
     const leg: Leg & { source: "onchain-trade" } = {
       id,
       source: "onchain-trade",

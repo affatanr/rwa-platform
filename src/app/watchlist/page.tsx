@@ -1,4 +1,4 @@
-import { Watchlist } from "@/components/pages";
+import { Watchlist } from "@/components/watchlist";
 export default function Page() {
   return <Watchlist />;
 }

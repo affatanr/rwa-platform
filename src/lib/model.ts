@@ -87,6 +87,8 @@ export type Pair = {
   partial: boolean;
 };
 export type Point = {
+  previousClose?: boolean;
+  stockBar?: boolean;
   lowTime?: number;
   highTime?: number;
   time: number;

@@ -32,8 +32,8 @@ export function routeRow(r: Row): Pair {
     closed: r.closed ? iso(r.closed) : null,
   };
 }
-export const independentMarkets = () =>
-  sql()`(select * from rwabit.eligible_market where venue<>${issuerFacility} and data->>'quoteId' in ('usd-coin','tether') and ${currentDexLeg(sql(), sql()`data`)})`;
+export const independentMarkets = (db = sql()) =>
+  db`(select * from rwabit.eligible_market where venue<>${issuerFacility} and data->>'quoteId' in ('usd-coin','tether') and ${currentDexLeg(db, db`data`)})`;
 export const independentRoutes = () =>
   sql()`(select * from rwabit.eligible_route where data->'low'->>'venue'<>${issuerFacility} and data->'high'->>'venue'<>${issuerFacility})`;
 const routesWithCoverage = () =>
@@ -119,7 +119,6 @@ export async function opportunities(p: URLSearchParams) {
     next: db`next_due`,
     updated: db`seen`,
     spread: db`spread`,
-    net: db`spread`,
   };
   const sort = p.get("sort") || "spread";
   const where = filters.reduce((a, b) => db`${a} and ${b}`);

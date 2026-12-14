@@ -47,7 +47,8 @@ export const pendingCoverage = "Awaiting verified market coverage";
 export function useRead<T>(path: string, enabled = true) {
   const interval = /^(venues|quotes)$/.test(path)
     ? 300000
-    : path.startsWith("cross-issuer/") && path.includes("/history?")
+    : (path.startsWith("cross-issuer/") || path.startsWith("tradfi/")) &&
+        path.includes("/history?")
       ? 60000
       : path.startsWith("assets")
         ? 30000

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { Sun, Moon, Wallet, Layers, ArrowUpRight } from "lucide-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useLocal } from "./state";
-import { WalletProvider, useWallet } from "./wallet";
+import { WalletProvider, useWallet, WalletIdentityIcon } from "./wallet";
 function Header() {
   const path = usePathname(),
     [theme, set] = useLocal("theme", "light");
@@ -56,8 +56,19 @@ function Header() {
           >
             {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <button className="btn walletBtn" onClick={wallet.show}>
-            <Wallet size={15} />
+          <button
+            className="btn walletBtn"
+            onClick={wallet.show}
+            aria-haspopup="dialog"
+            aria-label={
+              wallet.address ? "Open wallet account" : "Connect wallet"
+            }
+          >
+            {wallet.address ? (
+              <WalletIdentityIcon icon={wallet.walletIcon} size={18} />
+            ) : (
+              <Wallet size={15} />
+            )}
             {wallet.address
               ? wallet.address.slice(0, 4) + "…" + wallet.address.slice(-4)
               : "Connect wallet"}
@@ -88,7 +99,7 @@ export function Shell({ children }: { children: ReactNode }) {
             rel="noreferrer"
             target="_blank"
           >
-            Powered by CoinGecko API <ArrowUpRight size={13} />
+            Data provided by CoinGecko <ArrowUpRight size={13} />
           </a>
         </footer>
       </WalletProvider>

@@ -40,7 +40,7 @@ async function fixture(page: Page) {
     asset: "example",
     name: "Example stock",
     symbol: "EXM",
-    image: null,
+    image: "/brand/rwabit-mark.svg",
     mode: "exchange",
     low,
     high,
@@ -57,7 +57,7 @@ async function fixture(page: Page) {
     id: "example",
     name: "Example stock",
     symbol: "EXM",
-    image: null,
+    image: "/brand/rwabit-mark.svg",
     price: "100",
     volume: null,
     cap: null,
@@ -109,7 +109,15 @@ async function fixture(page: Page) {
           "example stock".includes(params.get("q")!.toLowerCase()))
           ? [p]
           : [];
-      data = { items, total: items.length, page: 1, pageSize: 25 };
+      data = {
+        items,
+        total: items.length,
+        page: 1,
+        pageSize: 25,
+        ...(params.get("mode") === "tradfi"
+          ? { summary: { enabled: false } }
+          : {}),
+      };
     } else if (path === "opportunities/fixture") data = p;
     else if (path === "opportunities/fixture/history")
       data = {
@@ -158,6 +166,9 @@ for (const width of [1440, 1024, 390])
   test("Responsive scanner and themes at " + width, async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(
@@ -176,9 +187,11 @@ for (const width of [1440, 1024, 390])
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.getByRole("button", { name: "Cross-Issuer" }).click();
-    await expect(page.locator(".notice")).toContainText("unnormalized");
+    await expect(page.getByText("Raw prices · unnormalized")).toBeVisible();
     await page.getByRole("button", { name: "TradFi vs DeFi" }).click();
-    await expect(page.getByText(/Coming soon/i).first()).toBeVisible();
+    await expect(
+      page.getByText(/Stock reference feed unavailable/i).first(),
+    ).toBeVisible();
     expect(errors).toEqual([]);
   });
 test("hierarchical filters, reset, columns and search", async ({ page }) => {
@@ -205,21 +218,20 @@ test("hierarchical filters, reset, columns and search", async ({ page }) => {
   await page.getByLabel("Search scanner").fill("unmatched");
   await expect(page.getByText("No matching discrepancies")).toBeVisible();
 });
-test("watch route, revisit detail, estimate explicit net and preserve expired links", async ({
+test("gate watch actions, revisit details and preserve expired links", async ({
   page,
 }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Add to watchlist" }).click();
-  await page.getByRole("link", { name: "Watchlist", exact: true }).click();
-  await page.getByRole("button", { name: "Routes · 1" }).click();
-  await page.getByRole("link", { name: /Alpha → Delta/ }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Connect a wallet" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Details for EXM" }).click();
   await expect(
     page.getByRole("heading", { name: "EXM price comparison" }),
   ).toBeVisible();
-  await page.getByLabel("Capital ($)", { exact: true }).fill("1000");
-  await page.getByLabel("Total proportional costs (%)").fill("0.1");
-  await page.getByLabel("Fixed costs ($)").fill("1");
-  await expect(page.getByText("$8.00 · 0.8%")).toBeVisible();
+  await expect(page.getByLabel("Capital ($)")).toHaveCount(0);
   await page.getByRole("button", { name: "7D" }).click();
   await expect(
     page.getByRole("img", { name: "Observed spread history" }),
@@ -227,83 +239,16 @@ test("watch route, revisit detail, estimate explicit net and preserve expired li
   await page.goto("/opportunities/expired");
   await expect(page.getByText("Route unavailable or expired")).toBeVisible();
 });
-test("catalog and public-address portfolio", async ({ page }) => {
+test("catalog and wallet-only portfolio", async ({ page }) => {
   await page.goto("/assets");
   await page.getByRole("link", { name: "EXM Example stock" }).click();
   await expect(
     page.getByRole("heading", { name: "Solana instruments" }),
   ).toBeVisible();
   await page.getByRole("link", { name: "Portfolio", exact: true }).click();
-  await expect(
-    page.getByText("View your tokenized-stock holdings"),
-  ).toBeVisible();
+  await expect(page.getByText(/Connect a Solana wallet to view/)).toBeVisible();
   await page.getByRole("button", { name: "Connect wallet" }).last().click();
-  await page.getByLabel("Public address").fill(mint);
-  await page.getByRole("button", { name: "View balances" }).click();
-  await expect(
-    page.getByRole("columnheader", { name: "Highest price on" }),
-  ).toBeVisible();
-  await expect(page.getByText("$202.00").first()).toBeVisible();
-  await page.getByRole("button", { name: "Disconnect" }).click();
-  await expect(
-    page.getByText("View your tokenized-stock holdings"),
-  ).toBeVisible();
-});
-
-test("wallet-standard connect and account changes require only public account access", async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    const first = "11111111111111111111111111111111",
-      second = "So11111111111111111111111111111111111111112";
-    const account = (address: string) => ({
-      address,
-      chains: ["solana:mainnet"],
-    });
-    let changed:
-      ((r: { accounts: ReturnType<typeof account>[] }) => void) | undefined;
-    const wallet = {
-      name: "Test wallet",
-      version: "1.0.0",
-      chains: ["solana:mainnet"],
-      accounts: [account(first)],
-      features: {
-        "standard:connect": {
-          version: "1.0.0",
-          connect: async () => ({ accounts: [account(first)] }),
-        },
-        "standard:events": {
-          version: "1.0.0",
-          on: (_name: string, cb: typeof changed) => {
-            changed = cb;
-            return () => {
-              changed = undefined;
-            };
-          },
-        },
-      },
-    };
-    window.addEventListener("wallet-standard:app-ready", (event: Event) => {
-      (event as CustomEvent).detail.register(wallet);
-    });
-    window.addEventListener("test-account-change", () =>
-      changed?.({ accounts: [account(second)] }),
-    );
-  });
-  await page.goto("/portfolio");
-  await page.getByRole("button", { name: "Connect wallet" }).last().click();
-  await page.getByRole("button", { name: "Test wallet" }).click();
-  await expect(
-    page.getByText("11111111111111111111111111111111", { exact: true }),
-  ).toBeVisible();
-  await page.evaluate(() =>
-    window.dispatchEvent(new Event("test-account-change")),
-  );
-  await expect(page.getByText(mint, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Disconnect" }).click();
-  await expect(
-    page.getByText("View your tokenized-stock holdings"),
-  ).toBeVisible();
+  await expect(page.getByLabel("Public address")).toHaveCount(0);
 });
 
 test("warns on a known low-volume leg and exposes quote and warning filters", async ({
@@ -328,7 +273,7 @@ test("warns on a known low-volume leg and exposes quote and warning filters", as
   await read;
   await page.goto("/opportunities/fixture");
   await expect(
-    page.getByText("Low trading volume.", { exact: false }).first(),
+    page.getByText("Low reported volume", { exact: true }).first(),
   ).toBeVisible();
 });
 
@@ -380,14 +325,13 @@ test("pending coverage is explicit on the scanner and catalog and preserves save
   ).toBeVisible();
   await page.getByRole("link", { name: "Watchlist", exact: true }).click();
   await expect(
-    page.getByRole("link", { name: "previously-saved" }),
+    page.getByText(/Connect a Solana wallet to access/),
   ).toBeVisible();
-  await expect(
-    page
-      .locator(".listing")
-      .getByText("Awaiting verified market coverage", { exact: true }),
-  ).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem("rwabit.v1.stocks")),
+  ).toContain("previously-saved");
 });
+
 test("persisted route priorities color individual routes in both themes", async ({
   page,
 }) => {
@@ -472,7 +416,7 @@ test("persisted route priorities color individual routes in both themes", async 
     expect(styles[0].outline).toBe("solid");
     expect(styles[1].outline).toBe("solid");
     await page.locator(".scannerTable").screenshot({
-      path: "docs/images/v02-route-priorities-" + theme + ".png",
+      path: "test-results/v02-route-priorities-" + theme + ".png",
     });
     await rows.nth(1).hover();
     await expect(rows.nth(1)).not.toHaveCSS("background-color", styles[1].bg);
@@ -629,14 +573,14 @@ test("compact scanner controls preserve order and visibility in both themes", as
     ).toHaveCount(0);
     await page.screenshot({
       animations: "disabled",
-      path: "docs/images/v021-filters-" + theme + ".png",
+      path: "test-results/v021-filters-" + theme + ".png",
     });
     await page.locator(".venueDisclosure summary").click();
     await page.getByRole("button", { name: "Expand CEX", exact: true }).click();
     await expect(page.getByLabel("Alpha", { exact: true })).toBeVisible();
     await page.screenshot({
       animations: "disabled",
-      path: "docs/images/v021-venues-" + theme + ".png",
+      path: "test-results/v021-venues-" + theme + ".png",
     });
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Columns", exact: true }).click();
@@ -648,7 +592,7 @@ test("compact scanner controls preserve order and visibility in both themes", as
     await page.getByLabel("2% depth", { exact: true }).uncheck();
     await page.screenshot({
       animations: "disabled",
-      path: "docs/images/v021-columns-" + theme + ".png",
+      path: "test-results/v021-columns-" + theme + ".png",
     });
     await page.keyboard.press("Escape");
     await page.reload();
@@ -670,7 +614,7 @@ test("compact scanner controls preserve order and visibility in both themes", as
   await page.getByRole("button", { name: /Filters/ }).click();
   await page.screenshot({
     animations: "disabled",
-    path: "docs/images/v021-filters-mobile.png",
+    path: "test-results/v021-filters-mobile.png",
   });
   expect(
     await page
@@ -686,3 +630,62 @@ test("compact scanner controls preserve order and visibility in both themes", as
     "none",
   );
 });
+
+for (const width of [1440, 390])
+  test(
+    "detail navigation, logos and stable scrollbar gutter at " + width,
+    async ({ page }) => {
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      const edge = () =>
+        page
+          .locator("header .brand")
+          .evaluate((e) => e.getBoundingClientRect().left);
+      const initial = await edge();
+      for (const theme of ["light", "dark"]) {
+        if (theme === "dark")
+          await page
+            .getByRole("button", { name: "Switch to dark theme" })
+            .click();
+        await page.getByRole("link", { name: "Details for EXM" }).click();
+        await expect(page.locator(".detailStockIdentity img")).toHaveJSProperty(
+          "complete",
+          true,
+        );
+        await expect(
+          page.getByRole("heading", { name: "EXM price comparison" }),
+        ).toBeVisible();
+        await page.getByRole("link", { name: "Back to scanner" }).click();
+        await page.getByRole("link", { name: "Assets", exact: true }).click();
+        await page.getByRole("link", { name: "EXM Example stock" }).click();
+        await expect(page.locator(".detailStockIdentity img")).toHaveJSProperty(
+          "complete",
+          true,
+        );
+        await expect(
+          page.getByRole("heading", { name: "Solana instruments" }),
+        ).toBeVisible();
+        expect(await edge()).toEqual(initial);
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+        await page.getByRole("link", { name: "Stock catalog" }).click();
+        await page
+          .getByRole("link", { name: "Watchlist", exact: true })
+          .click();
+        await expect(
+          page.getByText(/Connect a Solana wallet to access/),
+        ).toBeVisible();
+        expect(await edge()).toEqual(initial);
+        await page.getByRole("link", { name: "Overview", exact: true }).click();
+      }
+      expect(errors).toEqual([]);
+    },
+  );

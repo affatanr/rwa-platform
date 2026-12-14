@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Sql } from "postgres";
@@ -89,9 +90,28 @@ export class Provider {
       throw Error("Worker lease lost");
     }
   }
+  private pending = new Map<string, Promise<unknown>>();
+  private local = new AsyncLocalStorage<{ attempts: number }>();
+  scoped<T>(run: () => Promise<T>) {
+    return this.local.run({ attempts: 0 }, run);
+  }
+  get jobAttempts() {
+    return this.local.getStore()?.attempts ?? this.attempts;
+  }
   async get(path: string) {
+    const pending = this.pending.get(path);
+    if (pending) return pending;
     if (this.attempts >= this.maxAttempts)
       throw Error("Bounded verification request limit");
+    const task = this.request(path);
+    this.pending.set(path, task);
+    try {
+      return await task;
+    } finally {
+      this.pending.delete(path);
+    }
+  }
+  private async request(path: string) {
     if (
       this.blocked ||
       !process.env.COINGECKO_PRO_API_KEY ||
@@ -107,16 +127,25 @@ export class Provider {
     const month = period.key;
     const reservedAt = await this.db.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(7340022)`;
-      await this.verifyLease(tx);
+      if (this.blocked) throw Error("Provider unavailable");
+      if (this.attempts >= this.maxAttempts)
+        throw Error("Bounded verification request limit");
       const [pressure] =
-        await tx`select pg_database_size(current_database()) as bytes,current_setting('transaction_read_only') as ro`;
+        await tx`select pg_database_size(current_database()) as bytes,current_setting('transaction_read_only') as ro,
+          exists(select from rwabit.quota where period<>${month} and period_end>now()) as overlap,
+          (${this.leaderPid ?? null}::int is null or exists(select from pg_locks where locktype='advisory' and classid=0 and objid=7340023 and objsubid=1 and granted and pid=${this.leaderPid ?? null}::int and database=(select oid from pg_database where datname=current_database()))) as owned,
+          (select data from rwabit.control where id='backoff') backoff,
+          (select data from rwabit.control where id='request-window') recent,
+          (select data from rwabit.control where id='tier-plan') plan,
+          (select to_jsonb(q) from rwabit.quota q where period=${month} for update) quota`;
+      if (!pressure.owned) {
+        this.blocked = true;
+        throw Error("Worker lease lost");
+      }
       if (pressure.ro === "on") throw Error("Persistence unavailable");
       storageMode(Number(pressure.bytes));
-      const [prior] =
-        await tx`select period from rwabit.quota where period<> ${month} and period_end>now() limit 1`;
-      if (prior) throw Error("Overlapping billing period");
-      let [q] =
-        await tx`select * from rwabit.quota where period=${month} for update`;
+      if (pressure.overlap) throw Error("Overlapping billing period");
+      let q = pressure.quota;
       if (!q) {
         const baseline = process.env.COINGECKO_PERIOD_OPENING_USED;
         if (
@@ -130,8 +159,7 @@ export class Provider {
         [q] =
           await tx`select * from rwabit.quota where period=${month} for update`;
       }
-      const [circuit] =
-        await tx`select data from rwabit.control where id='backoff'`;
+      const circuit = pressure.backoff ? { data: pressure.backoff } : null;
       if (circuit && Number(circuit.data) > Date.now())
         throw Error("Provider cooling down");
       if (
@@ -152,8 +180,7 @@ export class Provider {
         Date.now() - new Date(q.checked).getTime() < 30000
       )
         throw Error("Quota reconciliation cooling down");
-      const [window] =
-        await tx`select data from rwabit.control where id='request-window'`;
+      const window = { data: pressure.recent };
       const windowData =
         typeof window?.data === "string"
           ? JSON.parse(window.data)
@@ -187,8 +214,7 @@ export class Provider {
           "chart",
         ].includes(endpoint)
       ) {
-        const [plan] =
-          await tx`select data from rwabit.control where id='tier-plan'`;
+        const plan = { data: pressure.plan };
         if (
           plan?.data?.start === month &&
           periodCap(q.ceiling) - q.used <=
@@ -206,16 +232,21 @@ export class Provider {
         if (!sm) throw Error("Initial discovery limit");
       }
       recent.push(Date.now());
-      await tx`insert into rwabit.control(id,data) values('request-window',${JSON.stringify(recent)}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
       const regular =
         (endpoint === "rwaTickers" || endpoint === "exchangeBatch") &&
         /[?&]page=1(?:&|$)/.test(path);
-      await tx`insert into rwabit.control(id,data) values(${"endpoints:" + month},jsonb_build_object(${endpoint}::text,1)) on conflict(id) do update set data=jsonb_set(control.data,array[${endpoint}]::text[],to_jsonb(coalesce((control.data->>${endpoint})::int,0)+1)),at=now()`;
-      const [reservation] =
-        await tx`update rwabit.quota set service=service+${regular ? 0 : 1},used=used+1,attempts=attempts+1 where period=${month} returning attempts`;
+      const [reservation] = await tx`with saved as (
+        insert into rwabit.control(id,data) values
+          ('request-window',${JSON.stringify(recent)}::text::jsonb),
+          (${"endpoints:" + month},jsonb_build_object(${endpoint}::text,1))
+        on conflict(id) do update set data=case when excluded.id='request-window' then excluded.data
+          else jsonb_set(control.data,array[${endpoint}]::text[],to_jsonb(coalesce((control.data->>${endpoint})::int,0)+1)) end,at=now()
+      ) update rwabit.quota set service=service+${regular ? 0 : 1},used=used+1,attempts=attempts+1 where period=${month} returning attempts`;
       return { attempt: Number(reservation.attempts), regular };
     });
     this.attempts++;
+    const local = this.local.getStore();
+    if (local) local.attempts++;
     const sent = new Date().toISOString();
     const res = await fetch("https://pro-api.coingecko.com/api/v3" + path, {
       headers: { "x-cg-pro-api-key": process.env.COINGECKO_PRO_API_KEY },
@@ -247,7 +278,7 @@ export class Provider {
             60,
         );
         await this
-          .db`insert into rwabit.control(id,data) values('backoff',${JSON.stringify(Date.now() + delay * 1000)}::text::jsonb) on conflict(id) do update set data=excluded.data`;
+          .db`insert into rwabit.control(id,data) values('backoff',${JSON.stringify(Date.now() + delay * 1000)}::text::jsonb) on conflict(id) do update set data=greatest(control.data,excluded.data),at=now()`;
       }
       throw Error("Provider HTTP " + res.status);
     }

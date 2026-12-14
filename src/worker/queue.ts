@@ -8,28 +8,60 @@ export async function restoreClaims(db: Sql) {
     await db`update rwabit.asset set due=least(due,(schedule->>'claimedDue')::timestamptz),schedule=schedule-'claimedDue' where schedule?'claimedDue' returning id`;
   return restored.length;
 }
-export async function claimDue(db: Sql) {
-  // Service debt bounds background starvation; within a lane pick the earliest deadline.
-  return db.begin(async (tx) => {
-    const [state] =
-      await tx`select data from rwabit.control where id='queue-service'`;
-    const served = state?.data ?? {};
-    const [job] = await tx`with candidates as (
-      select id,due,case when coalesce(schedule->>'retry','')='venue' then 'priority'
-      when not ${inspected(tx as unknown as Sql)} then 'discovery'
-      when tier in (0,1) then 'priority' else 'background' end lane
-      from rwabit.asset where due<=now() and (data->'listing'->>'expires')::timestamptz>now()
-    ), chosen as (
-      select a.id,c.due scheduled,c.lane from candidates c join rwabit.asset a on a.id=c.id
-      where c.lane='priority' or coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0)<${Date.now() - 60000}
-       or not exists(select 1 from rwabit.eligible_asset p where p.tier<=1 and p.due>now() and p.due<=now()+interval '5 seconds')
-      order by case when coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0)<${Date.now() - 60000} then 0 when c.lane='priority' then 1 else 2 end,
-      case when coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0)<${Date.now() - 60000} then coalesce((${JSON.stringify(served)}::text::jsonb->>c.lane)::bigint,0) else 0 end,c.due,a.id limit 1 for update of a skip locked
-    ) update rwabit.asset a set schedule=coalesce(a.schedule,'{}')||jsonb_build_object('claimedDue',c.scheduled),due=now()+interval '2 minutes' from chosen c where c.id=a.id returning a.*,c.scheduled,c.lane`;
-    if (job)
-      await tx`insert into rwabit.control(id,data) values('queue-service',${JSON.stringify({ ...served, [job.lane]: Date.now() })}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
-    return job;
-  });
+// Recovery changes claim order only. It never makes a stale route public,
+// changes a due date or repeats completed discovery. One bounded cohort per boot.
+export async function recoveryAssets(db: Sql) {
+  const rows = await db`with markets as (
+    select asset,count(distinct data->>'family') venues,
+      max(coalesce((data->>'volume')::numeric,0)) volume
+    from rwabit.eligible_market where venue<>'ondo_global_markets' and data->>'flag'='false'
+    group by asset
+  ), previous as (select asset,max(seen) seen from rwabit.eligible_route
+    where mode='exchange' and seen>now()-interval '30 days' group by asset)
+  select a.id from rwabit.eligible_asset a left join markets m on m.asset=a.id left join previous r on r.asset=a.id
+  where a.due<=now() and (r.seen is not null or m.venues>=2 or a.tier<=2)
+    and (a.scanned is null or a.scanned<now()-interval '5 minutes')
+  order by a.tier<=1 desc,r.seen is not null desc,m.venues desc nulls last,m.volume desc nulls last,a.due,a.id limit 50`;
+  return rows.map((r) => String(r.id));
+}
+
+export async function claimDue(db: Sql, recovery: string[] = []) {
+  // A single statement locks and claims one job. Service debt guarantees
+  // discovery and slow tiers a turn even with permanently overdue priority.
+  // When three other claims are still outstanding, protect the last slot
+  // for an imminent priority deadline. Service debt still takes precedence.
+  const [job] = await db`with candidates as (
+      select id,due,array_position(${db.array(recovery)}::text[],id) recovery,
+      case when coalesce(schedule->>'retry','')='venue' then 'priority'
+      when not ${inspected(db)} then 'discovery'
+      when tier in (0,1) then 'priority' when tier=2 and verified then 'recurring' else 'background' end lane
+      from rwabit.asset where due<=now() and not coalesce(schedule?'claimedDue',false)
+      and (data->'listing'->>'expires')::timestamptz>now()
+    ), service as (select (select data from rwabit.control where id='queue-service') served),
+    chosen as (
+      select a.id,c.due scheduled,c.lane,c.recovery from candidates c join rwabit.asset a on a.id=c.id
+      cross join service
+      cross join lateral (select coalesce((served->>c.lane)::bigint,0) last_served) s
+      where c.lane='priority' or last_served<${Date.now() - 60000}
+       or not exists(select 1 from rwabit.eligible_asset p where p.tier<=1 and p.due>now() and p.due<=now()+
+          case when (select count(*) from rwabit.asset where schedule?'claimedDue')>=3
+               then interval '15 seconds' else interval '5 seconds' end
+          and not coalesce(p.schedule?'claimedDue',false))
+      order by case when last_served<${Date.now() - 60000} then 0 when c.lane='priority' then 1
+        when c.recovery is not null then 2 when c.lane='recurring' then 3 else 4 end,
+        case when last_served<${Date.now() - 60000} then last_served else 0 end,
+        case when c.lane!='priority' then c.recovery end nulls last,c.due,a.id
+      limit 1 for update of a skip locked
+    ), claimed as (
+      update rwabit.asset a set schedule=coalesce(a.schedule,'{}')||jsonb_build_object('claimedDue',c.scheduled),due=now()+interval '2 minutes'
+      from chosen c where c.id=a.id and not coalesce(a.schedule?'claimedDue',false)
+      returning a.*,c.scheduled,c.lane,c.recovery
+    ), debt as (
+      insert into rwabit.control(id,data) select 'queue-service',jsonb_build_object(lane,${Date.now()}::bigint) from claimed
+      on conflict(id) do update set data=control.data||excluded.data,at=now()
+    ) select * from claimed`;
+  if (job?.recovery) recovery.splice(recovery.indexOf(job.id), 1);
+  return job;
 }
 export async function discovery(db: Sql) {
   const [r] = await db<

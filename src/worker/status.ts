@@ -1,3 +1,4 @@
+import { displayApproved } from "../lib/tradfi";
 import type { Sql } from "postgres";
 import { coverageCounters } from "./normalize";
 import { discovery } from "./queue";
@@ -26,12 +27,13 @@ function measurements(b: Bucket[]) {
     measuredPriorityStarts:
       total(b, "priorityOnTimeJobs") + total(b, "priorityLateJobs"),
     priorityOnTimeJobs: total(b, "priorityOnTimeJobs"),
+    recoveryJobs: metric("recoveryJobs"),
     recurringStarts: total(b, "recurringJobs"),
     firstCompleted: total(b, "firstCompleted"),
     successful: total(b, "successful"),
     recurringCompleted: total(b, "recurringCompleted"),
     delaysByLane: Object.fromEntries(
-      ["priority", "discovery", "background"].map((lane) => {
+      ["priority", "recurring", "discovery", "background"].map((lane) => {
         const n = total(b, lane + "Starts");
         return [
           lane,
@@ -98,7 +100,7 @@ export async function workerStatus(db: Sql) {
     range = 15;
   const state = await discovery(db);
   const control =
-    await db`select id,at,data from rwabit.control where id in ('tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed','dex-category-v1','issuer-directory-v1','catalog-refresh-retry')`;
+    await db`select id,at,data from rwabit.control where id in ('stock-job','stock-history','stock-sampled','tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed','dex-category-v1','issuer-directory-v1','catalog-refresh-retry')`;
   const entry = (id: string) => control.find((r) => r.id === id);
   const plan = entry("tier-plan")?.data;
   const queue =
@@ -117,7 +119,9 @@ export async function workerStatus(db: Sql) {
   ) metrics having count(*)>0`;
   const recent = await db<
     Bucket[]
-  >`select at,data from rwabit.control where id like 'worker-minute:%' and at>now()-interval '15 minutes' order by at`;
+  >`select (right(id,16)||':00Z')::timestamptz as at,data from rwabit.control
+    where id like 'worker-minute:%' and at>now()-interval '15 minutes'
+    and (right(id,16)||':00Z')::timestamptz>=date_trunc('minute',now())-interval '15 minutes' order by 1`;
   const [scans] =
     await db`select max(at) latest,count(*)::int records,count(*) filter(where partial)::int incomplete,
  count(*) filter(where not partial and at>=now()-interval '15 minutes')::int recent_success,
@@ -177,6 +181,34 @@ export async function workerStatus(db: Sql) {
     await db`select id,at,data-'scope' data from rwabit.control where id='dex-batch-capability'`;
   const [runtime] =
     await db`select data from rwabit.control where id='worker-runtime'`;
+  // A partial restart minute can include another worker's counters. Only
+  // compare whole minutes of this run, capped at the rolling 15m window.
+  const runMinutes = recent.filter((r) => {
+    const bucket = Math.floor(+new Date(r.at) / 60000);
+    return (
+      bucket > Math.floor(Date.parse(runtime?.data?.startedAt) / 60000) &&
+      bucket <
+        Math.floor(
+          Math.min(
+            now,
+            Date.parse(runtime?.data?.stoppedAt ?? runtime?.data?.heartbeatAt),
+          ) / 60000,
+        )
+    );
+  });
+  const runMetrics = measurements(runMinutes);
+  const runRate = runMinutes.length
+    ? round(runMetrics.recurringCompleted / runMinutes.length)
+    : null;
+  const sufficient =
+    runMinutes.length >= 3 && runMetrics.successful >= 20 && runRate !== null
+      ? runMetrics.recurringCompleted / runMinutes.length >= demand
+      : null;
+  // A new completed minute can reveal a shortfall before the next rebalance.
+  // Keep the persisted plan intact and distinguish its estimate from delivery.
+  const overload = [...(plan?.overloadReasons ?? [])] as string[];
+  if (sufficient === false && !plan?.capacityOverload)
+    overload.push("Measured recurring throughput is below scheduled demand");
   const aliases =
     await db`select v->>'reason' reason,count(*)::int cached_decisions from rwabit.eligible_asset a cross join lateral jsonb_each(a.schedule->'aliases'->'decisions') m(k,v) where (v->>'expires')::bigint>extract(epoch from now())*1000 group by 1`;
   const markets =
@@ -216,8 +248,34 @@ export async function workerStatus(db: Sql) {
     : [];
   const [batchUse] =
     await db`select count(*)::int shared_scans,coalesce(sum(pages),0)::int charged_batch_pages from rwabit.scan where outcome='shared CEX' and at>now()-interval '7 days'`;
+  const [references] = await db`select
+  count(*) filter(where id like 'stock-ref:%')::int inspected,
+  count(*) filter(where id like 'stock-ref:%' and data->>'instrument'<>'')::int matched,
+  count(*) filter(where id like 'stock-ref:%' and data->>'reference' is not null)::int priced,
+  count(*) filter(where id like 'stock-history-progress:%' and data?'h')::int hourly_cursors,
+  count(*) filter(where id like 'stock-history-progress:%' and data?'f')::int intraday_cursors,
+  count(*) filter(where id like 'stock-history-job:%')::int history_pending,
+  count(*) filter(where id like 'stock-history-job:%' and (data->>'failures')::int>0)::int history_retry
+  from rwabit.control where id like 'stock-%'`;
   return {
     asOf: new Date(now),
+    tradfi: {
+      references,
+      enabled: process.env.TRADFI_ENABLED === "true",
+      displayApproved: process.env.TRADFI_DISPLAY_APPROVED === "true",
+      publicDisplayEnabled: displayApproved(),
+      lastFailure: entry("stock-job")?.data?.reason ?? null,
+      credentialsPresent: Boolean(
+        process.env.ALPACA_API_KEY && process.env.ALPACA_API_SECRET,
+      ),
+      nextCheck: entry("stock-job")?.data?.next
+        ? new Date(entry("stock-job")!.data.next)
+        : null,
+      failures: entry("stock-job")?.data?.failures ?? 0,
+      lastHistoryCheck: entry("stock-sampled")?.at ?? null,
+      lastBackfillCheck: entry("stock-history")?.at ?? null,
+      backfillFailures: entry("stock-history")?.data?.failures ?? 0,
+    },
     mode: state.pending
       ? "Bootstrap"
       : backfill.pending > backfill.targeted_deferred
@@ -317,6 +375,12 @@ export async function workerStatus(db: Sql) {
     },
     throughput: {
       runtime: runtime?.data ?? null,
+      completeActiveMinutes: {
+        minutes: runMinutes.length,
+        ...runMetrics,
+        recurringPerMinute: runRate,
+        sufficientForRecurringDemand: sufficient,
+      },
       windowMinutes: range,
       successfulScansPerMinute: successRate,
       apiAttemptsLastMinute: (Array.isArray(window)
@@ -333,7 +397,8 @@ export async function workerStatus(db: Sql) {
       recentRecurringCompletionsPerMinute: round(
         recentMetrics.recurringCompleted / range,
       ),
-      sufficientForRecurringDemand:
+      sufficientForRecurringDemand: sufficient,
+      rollingWindowSufficientForRecurringDemand:
         recentMetrics.jobs >= 10 && observedMinutes >= 10
           ? recentMetrics.recurringCompleted / range >= demand
           : null,
@@ -354,18 +419,13 @@ export async function workerStatus(db: Sql) {
       priority: recentMetrics.delaysByLane.priority,
       discovery: recentMetrics.delaysByLane.discovery,
       background: recentMetrics.delaysByLane.background,
+      recurring: recentMetrics.delaysByLane.recurring,
       targetAndEffectiveIntervals: [-1, 0, 1, 2, 3, 4].map((t) => ({
         tier: tiers[t] ?? "Unassigned / no eligible product",
         targetSeconds: targets[t] || null,
         effectiveSeconds: plan?.intervals?.[t] ?? null,
       })),
-      overload: plan?.overloadReasons?.length
-        ? plan.overloadReasons
-        : recentMetrics.jobs >= 10 && observedMinutes >= 10
-          ? recentMetrics.recurringCompleted / range < demand
-            ? ["Measured recurring throughput is below scheduled demand"]
-            : []
-          : null,
+      overload: overload.length || sufficient !== null ? overload : null,
     },
     sourceCoverageLastSevenDays: Object.fromEntries(
       Object.keys(coverageCounters()).map((k) => [

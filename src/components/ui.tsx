@@ -6,11 +6,60 @@ import {
   ChevronRight,
   X,
   ArrowUpRight,
+  ArrowLeft,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useLocal } from "./state";
+import { useWallet } from "./wallet";
+import "./detail.css";
+
+export function BackButton({
+  href,
+  children,
+}: {
+  href: string;
+  children: ReactNode;
+}) {
+  return (
+    <Link className="detailBack" href={href}>
+      <ArrowLeft size={15} aria-hidden="true" />
+      <span>{children}</span>
+    </Link>
+  );
+}
+
+export function StockLogo({
+  image,
+  symbol,
+  size = 44,
+}: {
+  image: string | null | undefined;
+  symbol: string;
+  size?: number;
+}) {
+  const [failed, setFailed] = useState<string | null>(null);
+  return image && failed !== image ? (
+    <img
+      className="detailStockLogo"
+      src={image}
+      alt=""
+      width={size}
+      height={size}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(image)}
+    />
+  ) : (
+    <span
+      className="detailStockLogo detailStockFallback"
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      {symbol.slice(0, 2) || "—"}
+    </span>
+  );
+}
 export function StarButton({
   id,
   kind,
@@ -19,7 +68,8 @@ export function StarButton({
   kind: "stocks" | "routes";
 }) {
   const [ids, set] = useLocal<string[]>(kind, []);
-  const saved = ids.includes(id);
+  const wallet = useWallet();
+  const saved = !!wallet.address && ids.includes(id);
   return (
     <button
       className={"icon star " + (saved ? "saved" : "")}
@@ -27,6 +77,10 @@ export function StarButton({
       aria-pressed={saved}
       onClick={(e) => {
         e.stopPropagation();
+        if (!wallet.address) {
+          wallet.show();
+          return;
+        }
         set(saved ? ids.filter((x) => x !== id) : [...ids, id].slice(-300));
       }}
     >
@@ -42,7 +96,11 @@ export function Empty({
   children: ReactNode;
 }) {
   return (
-    <div className="empty">
+    <div
+      className="empty"
+      role="status"
+      aria-busy={title.startsWith("Loading")}
+    >
       <span className="emptyIcon">
         <ScanLine size={24} />
       </span>

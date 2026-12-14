@@ -1,10 +1,11 @@
+import { displayApproved } from "@/lib/tradfi";
+import { stockPage, stockHistory } from "@/db/stock";
+import { watchlist } from "@/db/watchlist";
 import { NextRequest, NextResponse } from "next/server";
 import { isAddress } from "@solana/addresses";
 import {
   summary,
-  fresh,
   independentMarkets,
-  independentRoutes,
   pagination,
   venues,
   opportunities,
@@ -108,6 +109,7 @@ function limited(k: string, limit: number) {
 }
 async function lookup(path: string[], p: URLSearchParams) {
   const [kind, id, part] = path;
+  if (kind === "tradfi" && id && part === "history") return stockHistory(id, p);
   if (kind === "overview" && !id) return summary();
   if (kind === "health" && !id) {
     await sql()`select 1`;
@@ -138,15 +140,7 @@ async function lookup(path: string[], p: URLSearchParams) {
         : part === "history"
           ? aggregate(id)
           : null;
-  if (kind === "watchlist" && !id) {
-    const db = sql();
-    const ids = (p.get("ids") || "").split(",").filter(Boolean).slice(0, 300);
-    const items =
-      p.get("kind") === "stocks"
-        ? await db`select id,name||' · '||symbol as label,'Tracked stock' as status from rwabit.eligible_asset where tokens!='[]' and id=any(${db.array(ids)}::text[])`
-        : await db`select id,(data->>'symbol')||' · '||(data->'low'->>'name')||' → '||(data->'high'->>'name') as label,case when closed is not null then 'Closed' when ${fresh()} then 'Observed' else 'Stale' end as status from ${independentRoutes()} routes where id=any(${db.array(ids)}::text[])`;
-    return { items };
-  }
+  if (kind === "watchlist" && !id) return watchlist(p);
   if (kind === "portfolio" && !id) {
     const owner = p.get("address")!;
     const amounts = await balances(owner);
@@ -154,11 +148,13 @@ async function lookup(path: string[], p: URLSearchParams) {
     const mints = [...amounts.keys()];
     const db = sql();
     const known = await db`with mapped as (
- select a.id as asset,t as token,count(*) over(partition by t->>'mint') as matches from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens) t where t->>'mint'=any(${db.array(mints)}::text[])
- ) select m.asset,m.token,top.data as high from mapped m left join lateral (
- select data from ${independentMarkets()} im where mint=m.token->>'mint' and asset=m.asset and (data->>'flag')::boolean=false and
+ select a.id as asset,a.name,a.symbol,a.data->>'image' image,t as token,count(*) over(partition by t->>'mint') as matches from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens) t where t->>'mint'=any(${db.array(mints)}::text[])
+ ) select m.asset,m.name,m.symbol,m.image,m.token,top.data as high from mapped m left join lateral (
+ select data from ${independentMarkets()} im where mint=m.token->>'mint' and asset=m.asset and (data->>'flag')::boolean=false
+ and data->>'mint'=m.token->>'mint' and data->>'issuer'=m.token->>'issuer' and data->>'coin'=m.token->>'id'
+ and (data->>'price')::numeric>0 and coalesce((data->>'fetched')::timestamptz,now())<=now()+interval '30 seconds' and
  (data->>'at')::timestamptz between now()-interval '15 minutes' and now()+interval '30 seconds' and
- observed>=now()-greatest(300,2*(data->>'interval')::int)*interval '1 second'
+ observed between now()-greatest(300,2*(data->>'interval')::int)*interval '1 second' and now()+interval '30 seconds'
  order by (data->>'price')::numeric desc,id limit 1
  ) top on true where m.matches=1 order by m.asset,m.token->>'mint' limit 1001`;
     return {
@@ -169,6 +165,9 @@ async function lookup(path: string[], p: URLSearchParams) {
         const quantity = amounts.get(t.mint)!;
         return {
           asset: r.asset,
+          assetSymbol: r.symbol,
+          assetName: r.name,
+          assetImage: r.image,
           token: t,
           quantity: quantity.toString(),
           high,
@@ -187,9 +186,9 @@ export async function GET(
   const p = req.nextUrl.searchParams,
     privateRead = path[0] === "portfolio",
     ip =
-      req.headers.get("x-real-ip") ||
-      req.headers.get("x-forwarded-for")?.split(",")[0] ||
-      "local";
+      process.env.TRUST_PROXY === "true"
+        ? req.headers.get("x-real-ip")?.slice(0, 64) || "local"
+        : "local";
   if (path.length > 3 || req.url.length > 12000)
     return NextResponse.json({ error: "Request too long" }, { status: 400 });
   if (privateRead && !isAddress(p.get("address") || ""))
@@ -199,10 +198,47 @@ export async function GET(
       { error: "Please retry shortly" },
       { status: 429 },
     );
-  const key = req.nextUrl.pathname + "?" + p.toString();
+  const key =
+    req.nextUrl.pathname +
+    "?" +
+    (privateRead ? p.get("address") : p.toString());
   let entry = cache.get(key);
   try {
-    if ((await coverage()) === "pending") return pendingRead(path, p);
+    const stocks =
+      (path.length === 1 &&
+        path[0] === "opportunities" &&
+        p.get("mode") === "tradfi") ||
+      (path.length === 2 && path[0] === "tradfi");
+    if ((await coverage()) === "pending") {
+      if (stocks || path[0] === "tradfi")
+        return NextResponse.json(
+          { error: "Awaiting coverage" },
+          {
+            status: 503,
+            headers: {
+              "X-RWAbit-Coverage": "pending",
+              "Cache-Control": "no-store",
+            },
+          },
+        );
+      return pendingRead(path, p);
+    }
+    if (path[0] === "tradfi" && path[2] === "history" && !displayApproved())
+      return NextResponse.json(
+        { error: "Unavailable or expired" },
+        {
+          status: 404,
+          headers: { "Cache-Control": "private, no-store" },
+        },
+      );
+    if (stocks)
+      return NextResponse.json(await stockPage(p, path[1]), {
+        headers: {
+          "X-RWAbit-Coverage": "ready",
+          "Cache-Control": "private, no-store",
+        },
+      });
+
     // The scanner shares one metered market read across every filter. Avoid a
     // second result cache that could preserve an expired trade or count it twice.
     if (
@@ -226,7 +262,7 @@ export async function GET(
               ? Math.max(120000, cacheTTL())
               : cacheTTL()),
         value: lookup(path, p).then(async (r) => {
-          await meter(r);
+          if (path[0] !== "tradfi") await meter(r);
           return r;
         }),
       };
@@ -242,7 +278,10 @@ export async function GET(
       headers: {
         "X-RWAbit-Coverage": "ready",
         "Cache-Control":
-          privateRead || detail
+          privateRead ||
+          detail ||
+          path[0] === "watchlist" ||
+          path[0] === "tradfi"
             ? "private, no-store"
             : "public, max-age=10, s-maxage=15",
       },

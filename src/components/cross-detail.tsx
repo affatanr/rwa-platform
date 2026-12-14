@@ -1,7 +1,6 @@
 "use client";
 import { useState } from "react";
-import Link from "next/link";
-import { ArrowLeft, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import type {
   IssuerDetail,
   IssuerHistory,
@@ -13,7 +12,7 @@ import { issuerNames } from "./priority";
 import { money, pct } from "@/lib/money";
 import { lowVolume, volumeWarning } from "@/lib/quality";
 import { Chart } from "./charts";
-import { Empty, OutLink, StarButton } from "./ui";
+import { BackButton, StockLogo, Empty, OutLink, StarButton } from "./ui";
 import { stamp, useRead } from "./state";
 import "./cross-detail.css";
 
@@ -125,15 +124,6 @@ function History({
       </div>
       {series.length ? (
         <>
-          <p className="subtitle">
-            Last reported trade per token in each{" "}
-            {r.data?.resolution === 3600
-              ? "hourly"
-              : r.data?.resolution === 300
-                ? "5-minute"
-                : "30-second"}{" "}
-            interval. Missing observations stay blank.
-          </p>
           <Chart
             points={points}
             observations={{ series, captions }}
@@ -158,12 +148,6 @@ function History({
                 }}
                 sync={path}
               />
-              <small>
-                Maximum percentage difference across market closes within five
-                minutes of each other. The observed span covers consecutive
-                samples of the same two markets. Gaps and hourly data cannot
-                establish duration.
-              </small>
             </>
           ) : (
             <p className="subtitle">
@@ -553,7 +537,6 @@ function ObservedMarkets({
                     <span className={eligible ? "" : "crossWarning"}>
                       {m.status}
                     </span>
-                    <small>Identity verified</small>
                   </td>
                   <td>
                     <OutLink url={m.url}>Open market</OutLink>
@@ -571,10 +554,6 @@ function ObservedMarkets({
             : `No verified ${unit} markets.`}
         </p>
       )}
-      <p className="crossMarketNote">
-        Indicative reported prices · {unit}. Stale and flagged markets remain
-        labeled and are excluded from fresh ranges and extrema.
-      </p>
     </section>
   );
 }
@@ -591,9 +570,7 @@ export function CrossDetail({
   const [selected, setSelected] = useState(initialQuote);
   const data = r.data;
   const back = (
-    <Link className="back" href="/?mode=issuer">
-      <ArrowLeft size={14} /> Cross-Issuer scanner
-    </Link>
+    <BackButton href="/?mode=issuer">Cross-Issuer scanner</BackButton>
   );
   if (!data || r.isError)
     return (
@@ -623,14 +600,17 @@ export function CrossDetail({
     <div className="crossDetail">
       {back}
       <div className="titleRow">
-        <div>
-          <h1>
-            {data.name} <small>{data.symbol}</small>
-          </h1>
-          <p className="subtitle">
-            {data.listing?.security} · {data.listing?.exchange}
-            {data.partial ? " · Partial coverage" : ""}
-          </p>
+        <div className="detailStockIdentity">
+          <StockLogo image={data.image} symbol={data.symbol} />
+          <div>
+            <h1>
+              {data.name} <small>{data.symbol}</small>
+            </h1>
+            <p className="subtitle">
+              {data.listing?.security} · {data.listing?.exchange}
+              {data.partial ? " · Partial coverage" : ""}
+            </p>
+          </div>
         </div>
         <StarButton kind="stocks" id={id} />
       </div>

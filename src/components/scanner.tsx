@@ -14,73 +14,23 @@ import {
   SlidersHorizontal,
   Landmark,
   Clock3,
-  Info,
   Network,
   RefreshCw,
 } from "lucide-react";
 import { ColumnPicker } from "./columns";
-import { Badge } from "./primitives/badge";
 import { lowVolume, volumeWarning } from "@/lib/quality";
 import { defaults, FilterPanel, type Filters } from "./filters";
 import { AssetName, DialogBox, Empty, Pager, StarButton } from "./ui";
 import { duration, stamp, useLocal, useRead, pendingCoverage } from "./state";
-import type { Leg, Mode, Page, Pair, Summary, Venue } from "@/lib/model";
+import type { Mode, Page, Pair, Summary, Venue } from "@/lib/model";
 import type { IssuerComparison, IssuerPage } from "@/lib/cross-types";
 import "./issuer-scanner.css";
-import { money, pct, estimate } from "@/lib/money";
-export function LegLine({
-  l,
-  issuer,
-  native = false,
-}: {
-  l: Leg & { issuerName?: string };
-  issuer?: boolean;
-  native?: boolean;
-}) {
-  const [failed, setFailed] = useState<string | null>(null);
-  return (
-    <div className="leg">
-      {l.logo && failed !== l.logo ? (
-        <img
-          src={l.logo}
-          onError={() => setFailed(l.logo)}
-          referrerPolicy="no-referrer"
-          alt=""
-          width="16"
-          height="16"
-        />
-      ) : (
-        <i className="venueInitial">{l.name[0]}</i>
-      )}
-      <span>
-        <b>
-          {l.url ? (
-            <a
-              href={l.url}
-              onClick={(e) => e.stopPropagation()}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {l.name}
-            </a>
-          ) : (
-            l.name
-          )}
-        </b>{" "}
-        <Badge variant="outline">{l.kind}</Badge>
-        <small>
-          {issuer
-            ? (l.issuerName ?? issuerNames[l.issuer] ?? l.issuer) + " · "
-            : ""}
-          {l.symbol}/{l.quote.length > 14 ? l.quote.slice(0, 5) + "…" : l.quote}
-        </small>
-      </span>
-      <strong>
-        {native ? nativePrice(l.nativePrice, l.quote) : money(l.price)}
-      </strong>
-    </div>
-  );
-}
+import { money, pct } from "@/lib/money";
+import { LegLine, Trend } from "./market-cells";
+
+import { TradfiTable } from "./tradfi";
+import type { StockSummary } from "@/lib/stock";
+import { useWallet } from "./wallet";
 import { Countdown, issuerNames } from "./priority";
 const modes = [
   { id: "exchange", label: "Exchange Arbitrage", icon: ArrowLeftRight },
@@ -89,14 +39,6 @@ const modes = [
 ] as const;
 type IssuerSummary = IssuerPage["summary"];
 type IssuerSnapshot = { summary?: IssuerSummary; error: boolean };
-function nativePrice(value: string | undefined, quote: string) {
-  if (value == null || !Number.isFinite(Number(value))) return "—";
-  return (
-    Number(value).toLocaleString("en-US", { maximumFractionDigits: 6 }) +
-    " " +
-    quote
-  );
-}
 export function Scanner() {
   const params = useSearchParams(),
     router = useRouter();
@@ -105,62 +47,90 @@ export function Scanner() {
   const [issuerSnapshot, setIssuerSnapshot] = useState<IssuerSnapshot>({
     error: false,
   });
-  const summary = useRead<Summary>("overview", mode !== "issuer");
+  const [stock, setStock] = useState<StockSummary>();
+  const summary = useRead<Summary>("overview", mode === "exchange");
   const s = summary.data;
   const metrics =
-    mode === "issuer"
+    mode === "tradfi"
       ? [
           {
             label: "Compared stocks",
-            val: issuerSnapshot.summary?.stocks,
+            val: stock?.stocks,
             icon: Layers3,
-            sub: "Distinct listed equities",
+            sub: "Listed US equities",
           },
           {
-            label: "Active issuers",
-            val: issuerSnapshot.summary?.issuers,
-            icon: GitCompareArrows,
-            sub: "Distinct token issuers in this view",
-          },
-          {
-            label: "Max. discrepancy",
-            val: pct(issuerSnapshot.summary?.highest),
-            icon: ChartNoAxesCombined,
-            sub: "Raw prices · unnormalized",
-          },
-          {
-            label: "Markets",
-            val: issuerSnapshot.summary?.markets,
+            label: "Token markets",
+            val: stock?.markets,
             icon: Network,
-            sub: "Eligible observed spot markets",
+            sub: "Comparable spot prices",
+          },
+          {
+            label: "Highest premium",
+            val: pct(stock?.highest),
+            icon: ChartNoAxesCombined,
+            sub: "Reported token vs share",
+          },
+          {
+            label: "Largest discount",
+            val: pct(stock?.lowest),
+            icon: Activity,
+            sub: "Reported token vs share",
           },
         ]
-      : [
-          {
-            label: "Tracked stocks",
-            val: s?.stocks,
-            icon: Layers3,
-            sub: "Verified Solana token mappings",
-          },
-          {
-            label: "Trading venues",
-            val: s?.venues,
-            icon: Network,
-            sub: "Observed spot markets",
-          },
-          {
-            label: "Current discrepancies",
-            val: s?.opportunities,
-            icon: Activity,
-            sub: "Qualified venue comparisons",
-          },
-          {
-            label: "Highest gross spread",
-            val: pct(s?.highest),
-            icon: ChartNoAxesCombined,
-            sub: "Same-token · indicative",
-          },
-        ];
+      : mode === "issuer"
+        ? [
+            {
+              label: "Compared stocks",
+              val: issuerSnapshot.summary?.stocks,
+              icon: Layers3,
+              sub: "Distinct listed equities",
+            },
+            {
+              label: "Active issuers",
+              val: issuerSnapshot.summary?.issuers,
+              icon: GitCompareArrows,
+              sub: "Distinct token issuers in this view",
+            },
+            {
+              label: "Max. discrepancy",
+              val: pct(issuerSnapshot.summary?.highest),
+              icon: ChartNoAxesCombined,
+              sub: "Raw prices · unnormalized",
+            },
+            {
+              label: "Markets",
+              val: issuerSnapshot.summary?.markets,
+              icon: Network,
+              sub: "Eligible observed spot markets",
+            },
+          ]
+        : [
+            {
+              label: "Tracked stocks",
+              val: s?.stocks,
+              icon: Layers3,
+              sub: "Verified Solana token mappings",
+            },
+            {
+              label: "Trading venues",
+              val: s?.venues,
+              icon: Network,
+              sub: "Observed spot markets",
+            },
+            {
+              label: "Current discrepancies",
+              val: s?.opportunities,
+              icon: Activity,
+              sub: "Qualified venue comparisons",
+            },
+            {
+              label: "Highest gross spread",
+              val: pct(s?.highest),
+              icon: ChartNoAxesCombined,
+              sub: "Same-token · indicative",
+            },
+          ];
   return (
     <>
       <div className="titleRow">
@@ -172,17 +142,28 @@ export function Scanner() {
         </div>
         <span className="timeChip">
           <Clock3 size={14} />
-          {(mode === "issuer" ? issuerSnapshot.error : summary.isError)
-            ? "Snapshot unavailable"
-            : mode !== "issuer" && s?.coverage === "pending"
-              ? pendingCoverage
-              : mode === "issuer" && !issuerSnapshot.summary?.asOf
-                ? issuerSnapshot.summary
-                  ? "No fresh matches"
-                  : "Checking coverage…"
-                : stamp(
-                    mode === "issuer" ? issuerSnapshot.summary?.asOf : s?.asOf,
-                  )}
+          {mode === "tradfi"
+            ? !stock
+              ? "Checking feed…"
+              : !stock.enabled
+                ? "Stock feed disabled"
+                : "US market · " +
+                  stock.session +
+                  " · " +
+                  (stock.asOf ? stamp(stock.asOf) : "No reference")
+            : (mode === "issuer" ? issuerSnapshot.error : summary.isError)
+              ? "Snapshot unavailable"
+              : mode !== "issuer" && s?.coverage === "pending"
+                ? pendingCoverage
+                : mode === "issuer" && !issuerSnapshot.summary?.asOf
+                  ? issuerSnapshot.summary
+                    ? "No fresh matches"
+                    : "Checking coverage…"
+                  : stamp(
+                      mode === "issuer"
+                        ? issuerSnapshot.summary?.asOf
+                        : s?.asOf,
+                    )}
         </span>
       </div>
       <div className="metrics">
@@ -200,7 +181,7 @@ export function Scanner() {
       <section className="panel">
         <div className="panelTitle">
           <h2>Discrepancy scanner</h2>
-          {mode !== "issuer" && (
+          {mode === "exchange" && (
             <span className="muted coverage">
               {s?.scanned ?? "—"} stocks scanned in the last hour
               {(s?.partial ?? 0) > 0 ? " · " + s?.partial + " partial" : ""}
@@ -223,10 +204,7 @@ export function Scanner() {
           ))}
         </div>
         {mode === "tradfi" ? (
-          <Empty title="Coming soon">
-            TradFi vs DeFi requires a licensed stock feed and verified market
-            hours.
-          </Empty>
+          <TradfiTable onSnapshot={setStock} />
         ) : (
           <ScannerTable
             key={mode}
@@ -235,21 +213,12 @@ export function Scanner() {
           />
         )}
       </section>
-      <div className="notice" role="note">
-        {mode !== "issuer" && <Info size={16} />}
-        <span>
-          {mode === "issuer"
-            ? "Indicative, unnormalized prices. Different issuer products are not interchangeable."
-            : "Spreads use observed last-trade prices. Fees, slippage and transfer availability can affect execution."}
-        </span>
-      </div>
     </>
   );
 }
 const optional = [
   ["priority", "Priority"],
   ["next", "Next update"],
-  ["net", "Est. net"],
   ["duration", "Duration"],
   ["volume", "24h volume"],
   ["depth", "2% depth"],
@@ -268,39 +237,6 @@ const issuerOptional = [
   ["priority", "Priority"],
   ["next", "Next update"],
 ] as const;
-export function Trend({ points }: { points: (number | null)[] }) {
-  const nums = points.filter((x): x is number => x !== null);
-  if (nums.length < 2)
-    return (
-      <span className="muted" title="Insufficient aligned history">
-        —
-      </span>
-    );
-  const min = Math.min(...nums),
-    max = Math.max(...nums);
-  const d = points
-    .map((x, i) => {
-      if (x === null) return "";
-      const cmd = i > 0 && points[i - 1] !== null ? "L" : "M";
-      return (
-        cmd +
-        (i / (points.length - 1)) * 66 +
-        "," +
-        (19 - ((x - min) / (max - min || 1)) * 17)
-      );
-    })
-    .join(" ");
-  return (
-    <svg
-      width="68"
-      height="22"
-      role="img"
-      aria-label="One-hour observed spread trend"
-    >
-      <path d={d} stroke="var(--positive)" strokeWidth="1.6" fill="none" />
-    </svg>
-  );
-}
 function ScannerTable({
   mode,
   onIssuerSnapshot,
@@ -311,16 +247,16 @@ function ScannerTable({
   const options = mode === "issuer" ? issuerOptional : optional;
   const router = useRouter();
   const [saved, setSaved] = useLocal<Filters>("filters." + mode, defaults);
+  const wallet = useWallet();
   const f = {
     ...defaults,
-    ...(mode === "issuer"
-      ? (Object.fromEntries(
-          Object.keys(defaults).map((key) => [
-            key,
-            saved[key as keyof Filters] ?? defaults[key as keyof Filters],
-          ]),
-        ) as Filters)
-      : saved),
+    ...(Object.fromEntries(
+      Object.keys(defaults).map((key) => [
+        key,
+        saved[key as keyof Filters] ?? defaults[key as keyof Filters],
+      ]),
+    ) as Filters),
+    sort: saved.sort === "net" ? "spread" : (saved.sort ?? defaults.sort),
     quote: ["usd-coin", "tether"].includes(saved.quote) ? saved.quote : "",
     ...(mode === "issuer"
       ? {
@@ -356,12 +292,11 @@ function ScannerTable({
     "columnOrder." + mode,
     options.map(([id]) => id),
   );
-  // Remove retired Cross-Issuer settings while leaving Exchange preferences intact.
+  // Keep valid saved preferences when columns and controls retire.
   useEffect(() => {
-    if (mode !== "issuer") return;
     if (JSON.stringify(saved) !== JSON.stringify(f)) setSaved(f);
     const valid = options.map(([id]) => id as string);
-    const migrated = columnOrder.includes("issuerCount");
+    const migrated = mode !== "issuer" || columnOrder.includes("issuerCount");
     const cleanCols = [
       ...new Set([
         ...(migrated ? [] : ["updated", "issuerCount"]),
@@ -423,7 +358,7 @@ function ScannerTable({
       f.sort === "sampled"
     )
       params.set("history", "1");
-  } else if (f.watch) params.set("ids", watch.join(","));
+  } else if (f.watch && wallet.address) params.set("ids", watch.join(","));
   const r = useRead<
     Page<(Pair & { trend?: (number | null)[] }) | IssuerComparison> & {
       summary?: IssuerSummary;
@@ -474,7 +409,7 @@ function ScannerTable({
           : options.findIndex(([key]) => key === id) + columnOrder.length;
       return rank(a[0]) - rank(b[0]);
     })
-    .filter(([k]) => cols.includes(k) && (k !== "net" || mode === "exchange"));
+    .filter(([k]) => cols.includes(k));
   const active =
     f.exclude.length +
     f.groups.length +
@@ -651,10 +586,6 @@ function ScannerTable({
           </thead>
           <tbody>
             {rows.map((row) => {
-              const net =
-                mode === "exchange"
-                  ? estimate(row.spread, f.capital, f.cost, f.fixed)
-                  : null;
               const issuerRow =
                 row.mode === "issuer" && "issuerCount" in row ? row : null;
               const details =
@@ -677,8 +608,6 @@ function ScannerTable({
                   (issuerRow?.marketCount ?? "—")
                 ) : k === "next" ? (
                   <Countdown due={row.nextDueAt} />
-                ) : k === "net" ? (
-                  pct(net?.pct)
                 ) : k === "sampled" ? (
                   issuerRow?.sampledMs ? (
                     <span title="Observed span of the selected markets in the last hour">

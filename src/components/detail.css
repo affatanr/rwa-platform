@@ -1,0 +1,111 @@
+.detailBack {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 12px;
+  margin-bottom: 20px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.detailBack:hover {
+  background: var(--soft);
+  color: var(--text);
+  text-decoration: none;
+}
+.detailStockIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.detailStockIdentity > div {
+  min-width: 0;
+}
+.detailStockLogo {
+  flex-shrink: 0;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.detailStockFallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+}
+.detailEmpty {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.detailEmpty .detailBack {
+  align-self: flex-start;
+  margin-bottom: 0;
+}
+.detailTradfiList .listing {
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.detailTradfiList .listing > .leg {
+  flex: 1;
+  min-width: 250px;
+}
+.detailTradfiValue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 92px;
+}
+.detailTradfiValue small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.detailInlineWarning {
+  color: var(--orange);
+}
+.detailHistoryMeta {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .detailBack {
+    transition:
+      color 150ms ease,
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+  .detailBack svg {
+    transition: transform 150ms ease;
+  }
+  .detailBack:hover svg {
+    transform: translateX(-2px);
+  }
+  .detailBack:active {
+    transform: translateY(1px);
+  }
+}
+@media (max-width: 600px) {
+  .detailBack {
+    min-height: 44px;
+  }
+  .detailStockIdentity {
+    gap: 10px;
+  }
+  .detailStockIdentity .detailStockLogo {
+    width: 38px !important;
+    height: 38px !important;
+    border-radius: 8px;
+  }
+  .detailStockIdentity h1 {
+    overflow-wrap: anywhere;
+  }
+}

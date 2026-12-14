@@ -6,6 +6,37 @@ RWAbit compares observed spot prices for tokenized stocks with verified Solana m
 
 ![Historical RWAbit stock catalog replay in dark mode](docs/images/catalog.png)
 
+## Local troubleshooting
+
+Keep exactly one active `DATABASE_URL` in the root `.env`. Node uses the last assignment, including an empty one. The read-only diagnostics can recognize a single Supabase Session pooler entry masked by a trailing blank duplicate. Delete only the empty duplicate before starting services. Write operations never use this recovery. Store diagnostics under ignored `.local/`, not the tracked `worker-status.txt`.
+
+In fish, the npm scripts load `.env` directly. Do not source the file or put credentials on the command line.
+
+```fish
+mkdir -p .local
+npm run db:check
+npm run worker:status | tee .local/worker-status.txt
+env INGEST_ENABLED=false TRADFI_ENABLED=true TRADFI_DISPLAY_APPROVED=false npm run tradfi:check
+```
+
+For a timeout, check each public host without keys. Any HTTP response establishes transport. A curl exit 28 with zero connect time indicates the connection did not finish. Compare Windows and WSL on the same network and try another permitted network if both fail. Do not turn off TLS verification.
+
+```fish
+for host in data.alpaca.markets paper-api.alpaca.markets
+    curl -q -4 -sS --connect-timeout 5 --max-time 10 --retry 0 -o /dev/null -w 'HTTP=%{http_code} DNS=%{time_namelookup} TCP=%{time_connect} TLS=%{time_appconnect}\n' "https://$host/"
+end
+```
+
+## TradFi vs DeFi · v0.4
+
+[Open the scanner](http://localhost:3000/?mode=tradfi) for reported token USD versus IEX USD per listed share. The worker uses existing Solana markets and batches stock references independently. The public feed stays off until all three TradFi flags are enabled with written display and retention rights. See [feed selection and timing](docs/MARKET-DATA.md#tradfi-v04) and the [production deployment guide](docs/DEPLOYMENT.md).
+
+On the scanner, select **Highest premium** or **Largest discount** to sort all matching markets before pagination. On a stock page, **Available Token Markets** defaults to lowest price. Select a row to update the dropdown, market card, metrics, link and chart. Gaps in the token series stay empty even when IEX bars are available.
+
+For a private, already authorized local setup, run `env TRUST_PROXY=false INGEST_ENABLED=false npm run dev -- --hostname 127.0.0.1`. A separate approved worker reads the existing environment with `env TRUST_PROXY=false npm run worker`. Check `npm run worker:status` before and during the run, then after Ctrl-C. Check the lease, complete active minutes, queue delay by lane, Alpaca calls, history cursors, failures and credit ledger. Keep all three TradFi flags false in any public environment or video until rights are documented. Never copy local credentials to the web service.
+
+Watchlist and Portfolio require a connected Solana Wallet Standard account. Saved items remain local to this browser across disconnects. The header account dialog provides copy and disconnect actions. No wallet signatures are requested.
+
 ## Cross-Issuer · v0.3
 
 Open [Cross-Issuer](http://localhost:3000/?mode=issuer) for the largest observed percentage difference per listed equity and canonical quote. Filters apply before selection. Different issuers can trade on the same venue. Prices retain their reported token units. Share equivalence is unverified and a difference does not establish a tradable profit.
@@ -16,7 +47,7 @@ Select a comparison or use **Assets → stock → Related comparisons → Cross-
 
 ## Run locally
 
-Use WSL with Node 24.23.0 and the npm version from that installation. The dedicated database has the foundation and coverage migrations. The first live run populated verified observations. Version 0.3 uses those same tables and views. A stopped worker can serve retained observations while current routes expire.
+Use WSL with Node 24.23.0 and the npm version from that installation. The dedicated database has the foundation and coverage migrations. The first live run populated verified observations. Version 0.4 uses those same tables and views. A stopped worker can serve retained observations while current routes expire.
 
 ```bash
 nvm use
@@ -30,6 +61,7 @@ Open http://localhost:3000. For a fresh checkout, use the variable names in `.en
 | Command | Purpose |
 | --- | --- |
 | npm run dev:all | Start Next.js and the separate worker locally. With ingestion disabled, the worker performs scheduled bounded database maintenance only. |
+| npm run tradfi:check | Private, bounded Alpaca IEX and Paper connectivity check. No worker, trading, CoinGecko requests or database writes. |
 | npm run worker:status | Show initial discovery, queue delays, tier intervals, actual throughput, storage and private accounting. |
 | npm run db:check | Verify the TLS connection, expected database and project identity in a read-only transaction. |
 | npm run db:generate | Generate a versioned Drizzle migration after a schema change. |
@@ -49,16 +81,16 @@ The web process now checks database capabilities. With the complete foundation a
 
 ## How CoinGecko API is used
 
-The worker reads RWA tickers, verifies native USDC or USDT market identities, and compares independent venues using timestamped last trades. It shares exchange requests between suitable due stocks and verifies Solana pool relationships separately. The five HOT and fifteen WARM seats belong to routes. Each stock needs only one refresh at its highest required priority. The catalog shows that effective asset tier. [Market-data contract](docs/MARKET-DATA.md) · [Measured coverage and costs](docs/V0.2-PROGRESS.md)
+The worker reads RWA tickers, verifies native USDC or USDT market identities, and compares independent venues using timestamped last trades. It shares exchange requests between suitable due stocks and verifies Solana pool relationships separately. The five HOT and fifteen WARM seats belong to routes. Each stock needs only one refresh at its highest required priority. The catalog shows that effective asset tier. [Market-data contract](docs/MARKET-DATA.md)
 
 
 ## How Solana is used
 
-The Portfolio accepts a public address or a Wallet Standard connection. It reads SPL Token and Token-2022 accounts, sums raw balances by exact mint, and values recognized holdings using the highest fresh eligible price. Each holding identifies the venue and the price timestamp. Holdings with unknown prices are excluded from the valued total. No signing or transaction APIs are used.
+The Portfolio reads the connected public account. It reads SPL Token and Token-2022 accounts, sums raw balances by exact mint, and values recognized holdings using the highest fresh eligible price. Each holding identifies the venue and the price timestamp. Holdings with unknown prices are excluded from the valued total. No signing or transaction APIs are used.
 
 ## Database and deployment
 
-Use the dedicated Supabase Session pooler locally. The checked-in public Supabase 2021 root CA enables hostname and certificate verification. Operators may set `DATABASE_CA_FILE` for a provider CA rotation. The migration guard compares the connection target with the project-scoped local MCP configuration or an explicitly supplied `RWABIT_PROJECT_REF` in environments without local tooling. Keep credentials on the server. Use a separate migration role and least-privileged runtime roles when deploying. Deploy the web process and long-running worker separately. Public web hosting, billing changes and activation require separate approval.
+Use the dedicated Supabase Session pooler locally. On a fresh checkout, download the project CA from [Supabase Database Settings → SSL Configuration](https://supabase.com/docs/guides/platform/ssl-enforcement). Save it as `certs/supabase-prod-ca-2021.crt` or set `DATABASE_CA_FILE` to its path. Git ignores the local certificate directory. TLS verification stays enabled. The migration guard compares the connection target with the project-scoped local MCP configuration or an explicitly supplied `RWABIT_PROJECT_REF` in environments without local tooling. Keep credentials on the server. Use a separate migration role and least-privileged runtime roles when deploying. Deploy the web process and long-running worker separately. Public web hosting, billing changes and activation require separate approval.
 
 The tests use in-memory PostgreSQL through PGlite, including a real postgres.js connection to an ephemeral loopback port. They do not migrate, reset or seed the hosted project. Leave `TEST_DATABASE_URL` blank unless a separate test database is designated and verified. The browser suite uses Chromium's installed executable or `PLAYWRIGHT_CHROMIUM_EXECUTABLE`.
 
@@ -103,7 +135,7 @@ For local verification, run the following commands with ingestion disabled for t
 
 1. Open Overview and compare the two legs in Pair / Route. Select stale observations if collection is paused.
 2. Exclude a venue, switch comparison modes, and open a saved route to inspect aligned price and spread history.
-3. Show the asset's mint and issuer, then show the read-only portfolio flow. Use a public address only with its owner's consent in a recorded demo.
+3. Show the asset's mint and issuer, then show the read-only portfolio flow. Obtain the wallet owner's consent before recording.
 
 The local build and screenshots are available for review. The public repository, hosted URL, demo video of up to three minutes and submission remain operator steps. The sponsor lists a 1–15 December build window and complimentary Analyst access through 31 December 2026. Confirm the exact submission cutoff and account expiry with the sponsor before publishing. [Hackathon requirements](https://superteam.fun/earn/listing/long-tail-trading-and-financial-markets-with-coingecko-data)
 

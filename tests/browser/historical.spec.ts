@@ -83,9 +83,9 @@ test("capture reviewed historical scanner and asset catalog", async ({
   await expect(
     page.getByRole("link", { name: /Details for/ }).first(),
   ).toBeVisible();
-  mkdirSync("docs/images", { recursive: true });
+  mkdirSync("test-results", { recursive: true });
   await page.screenshot({
-    path: "docs/images/scanner.png",
+    path: "test-results/scanner.png",
     animations: "disabled",
   });
   await page.goto("/assets");
@@ -94,7 +94,7 @@ test("capture reviewed historical scanner and asset catalog", async ({
   await expect(page.locator("tbody tr").first()).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.screenshot({
-    path: "docs/images/catalog.png",
+    path: "test-results/catalog.png",
     animations: "disabled",
   });
 });

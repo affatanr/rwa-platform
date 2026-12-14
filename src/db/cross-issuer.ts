@@ -13,7 +13,10 @@ import { issuerHistory } from "../lib/cross-history";
 
 // Read a stock once, even if it has many venues. Scope the scanner to fresh
 // multi-issuer candidates, while details keep stale markets and unpriced tokens.
-export async function issuerStocks(id?: string): Promise<IssuerStock[]> {
+export async function issuerStocks(
+  id?: string,
+  includeSingle = false,
+): Promise<IssuerStock[]> {
   const db = sql();
   const rows = await db`with products as (
     select a.id,t,count(*) over(partition by upper(t->>'mint')) owners,
@@ -30,11 +33,13 @@ export async function issuerStocks(id?: string): Promise<IssuerStock[]> {
     ${
       id !== undefined
         ? db`and m.asset=${id}`
-        : db`and m.data->>'flag'='false'
+        : includeSingle
+          ? db``
+          : db`and m.data->>'flag'='false'
       and (m.data->>'at')::timestamptz>=now()-interval '15 minutes'
       and m.observed>=now()-greatest(300,2*(m.data->>'interval')::int)*interval '1 second'`
     }
-    group by m.asset ${id !== undefined ? db`` : db`having count(distinct m.data->>'issuer')>1`}
+    group by m.asset ${id !== undefined || includeSingle ? db`` : db`having count(distinct m.data->>'issuer')>1`}
   )
   select a.id,a.name,a.symbol,a.data->>'image' image,a.data->'listing' listing,
     v.tokens, a.partial,case when a.schedule->>'assigned'='true' then a.tier end tier,

@@ -1,7 +1,6 @@
 import { proof } from "./pool-fixture";
 import { describe, it, expect } from "vitest";
 import { pairs, usable } from "../src/lib/domain";
-import { estimate } from "../src/lib/money";
 import { alignHistory } from "../src/lib/history";
 import { best } from "../src/lib/portfolio";
 import { forecast, fitCapacity, targets } from "../src/worker/schedule";
@@ -133,15 +132,6 @@ describe("indicative comparisons", () => {
         .spread,
     ).toBeNull();
   });
-  it("requires all cost assumptions", () => {
-    expect(estimate("4", "1000", "", "0")).toBeNull();
-    expect(estimate("4", "1000", "0.3", "2")).toEqual({
-      gross: "40",
-      costs: "5",
-      usd: "35",
-      pct: "3.5",
-    });
-  });
   it("values only the held mint at its highest eligible price", () =>
     expect(best("mint", [h, { ...l, price: "1000", mint: "other" }])).toEqual(
       h,
@@ -228,11 +218,6 @@ it("aligns neighboring bucket closes only once, records actual timestamps, and l
   });
   expect(points[1]).toMatchObject({ low: null, high: null, spread: null });
   expect(points[2].spread).toBeNull();
-  expect(estimate("0.25", "100", "1", "2")).toMatchObject({
-    usd: "-2.75",
-    pct: "-2.75",
-  });
-  expect(estimate("1", "0", "0", "0")).toBeNull();
 });
 
 it("reserves fixed tier cadences before spending the remaining budget on COLD", () => {

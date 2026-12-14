@@ -1243,3 +1243,215 @@ button:active:not(:disabled) {
     transition-duration: 0ms !important;
   }
 }
+
+/* Keep the content grid fixed across route changes and Radix scroll locks. */
+html {
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--muted) transparent;
+}
+@supports (scrollbar-gutter: stable) {
+  body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+  }
+}
+::selection {
+  background: color-mix(in srgb, var(--brand) 25%, transparent);
+}
+input {
+  caret-color: var(--orange);
+}
+select {
+  cursor: pointer;
+}
+select:hover,
+.search:hover,
+.btn:not(:disabled):hover,
+.field input:hover {
+  border-color: color-mix(in srgb, var(--muted) 50%, var(--line));
+}
+select:focus-visible,
+.field input:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 1px;
+}
+.overlay {
+  background: rgb(9 17 30 / 42%);
+  backdrop-filter: blur(2px);
+}
+.dialog {
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  border-radius: 15px;
+  box-shadow:
+    0 18px 56px #07132230,
+    0 3px 10px #07132212;
+  overscroll-behavior: contain;
+}
+.dialog:has(.scannerFilters) {
+  width: min(490px, calc(100% - 24px));
+  max-height: 90dvh;
+}
+.scannerFilters {
+  padding: 14px 18px 16px;
+  max-height: calc(90dvh - 68px);
+  overscroll-behavior: contain;
+}
+.scannerFilters .fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-block: 16px;
+}
+.scannerFilters .field {
+  font-weight: 500;
+  line-height: 1.3;
+}
+.scannerFilters .field :is(input, select),
+.venueDisclosure > input {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 400;
+  min-height: 38px;
+  border-radius: 8px;
+  width: 100%;
+}
+.scannerFilters .issuerChoices {
+  grid-column: 1/-1;
+}
+.venueDisclosure {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 12px;
+}
+.venueDisclosure summary {
+  padding: 12px 0;
+  font-size: 13px;
+}
+.venueDisclosure summary small {
+  font-variant-numeric: tabular-nums;
+}
+.venueDisclosure[open] {
+  padding-bottom: 8px;
+}
+.scannerFilters .venueTree {
+  max-height: min(200px, 32vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0;
+}
+.venueTree label {
+  cursor: pointer;
+  min-height: 32px;
+}
+.treeChild:hover,
+.columnOption:hover,
+.columnOption:focus-within {
+  background: var(--soft);
+}
+.venueTree .treeChild:hover {
+  background: var(--surface);
+  border-radius: 6px;
+}
+.scannerFilters > .textBtn {
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 32px;
+}
+.columnsPopover {
+  padding: 8px;
+  overscroll-behavior: contain;
+}
+.columnHeading {
+  padding: 4px 6px 10px 9px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.columnOption {
+  min-height: 38px;
+  padding: 3px 5px;
+  gap: 6px;
+}
+.columnOption label {
+  cursor: pointer;
+  font-size: 13px;
+  min-height: 32px;
+}
+.columnOption .icon {
+  height: 28px;
+  width: 28px;
+}
+.columnOption input[role="switch"] {
+  border: 0;
+  padding: 0;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  background: var(--muted);
+}
+.columnOption input[role="switch"]::after {
+  width: 12px;
+  height: 12px;
+}
+.columnOption input[role="switch"]:checked {
+  background: var(--orange);
+}
+.columnOption input[role="switch"]:checked::after {
+  transform: translateX(12px);
+}
+.tabs button:hover,
+.thButton:hover,
+.columnHeading .icon:hover {
+  color: var(--orange);
+}
+@media (max-width: 480px) {
+  .scannerFilters {
+    padding: 10px 12px;
+    scrollbar-gutter: auto;
+  }
+  .scannerFilters .fields {
+    gap: 12px 8px;
+  }
+  .scannerFilters .field {
+    justify-content: space-between;
+    font-size: 12px;
+  }
+  .scannerFilters .field :is(input, select),
+  .venueDisclosure > input,
+  .search input {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .overlay[data-state="open"] {
+    animation: fadeShade 140ms ease-out;
+  }
+  @keyframes fadeShade {
+    from {
+      opacity: 0;
+    }
+  }
+  .empty[aria-busy="true"] .emptyIcon {
+    animation: loadingPulse 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes loadingPulse {
+    from {
+      opacity: 0.45;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  .columnOption,
+  .scannerTable tbody tr {
+    transition: background-color 140ms ease-out;
+  }
+  .icon svg,
+  .btn svg {
+    transition: transform 140ms ease-out;
+  }
+  .icon:not(:disabled):hover svg,
+  .btn:not(:disabled):hover svg {
+    transform: scale(1.08);
+  }
+}

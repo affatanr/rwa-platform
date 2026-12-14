@@ -63,6 +63,7 @@ export type PoolProof = {
   trades15m?: number;
   lastTradeAt?: number;
   retryAfter?: number;
+  misses?: number;
 };
 const includedResource = z.object({
   id: z.string(),
@@ -348,6 +349,8 @@ function matchedPools(
   });
 }
 
+export const poolRetryMs = (misses: number) =>
+  Math.min(7 * day, 15 * 60000 * 4 ** Math.min(5, misses));
 export async function dexMaintenance(
   db: Sql,
   p: Provider,
@@ -415,7 +418,7 @@ export async function dexMaintenance(
     Number(settings.category?.next ?? 0),
     legacyDryPages >= 3 ? Number(settings.categoryAt ?? 0) + seedInterval : 0,
   );
-  // Give discovery a turn between pool-state batches. Every call remains serial.
+  // Alternate discovery and due pool-state batches within the dedicated DEX lane.
   if (!jobs.length || settings.previous?.operation !== "pools") {
     const pending = await db<
       { id: string; data: PoolHint; t: Token }[]
@@ -429,7 +432,7 @@ export async function dexMaintenance(
           where upper(t2->>'mint')=upper(t->>'mint') and
           (a2.id<>a.id or t2->>'mint'<>t->>'mint' or t2->>'id'<>t->>'id' or t2->>'issuer'<>t->>'issuer'))
         and not exists(select 1 from rwabit.control c where c.id=concat('dex-pool:',h.data->>'pool')
-          and (c.data->>'verified')::bigint>${now - 7 * day})
+          and ((c.data->>'verified')::bigint>${now - 7 * day} or (c.data->>'retryAfter')::bigint>${now}))
       order by a.tier,h.at desc,h.id limit ${limit}`;
     const due = await db<{ data: PoolProof; interval: number }[]>`select c.data,
       cadence.seconds as interval
@@ -494,7 +497,8 @@ export async function dexMaintenance(
             data: {
               ...prior,
               verified: 0,
-              retryAfter: now + 15 * 60000,
+              misses: (prior.misses ?? 0) + 1,
+              retryAfter: now + poolRetryMs(prior.misses ?? 0),
               reason: "missing or conflicting pool",
             },
           });

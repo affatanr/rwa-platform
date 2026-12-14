@@ -45,7 +45,15 @@ async function batch(db: Sql, mode: ReturnType<typeof storageMode>) {
     const routesCleared =
       await tx`delete from rwabit.route where id in (select id from rwabit.route where closed<now()-${bounded("DB_CLOSED_ROUTE_DAYS", 30)}*interval '1 day' limit 1024)`;
     await tx`delete from rwabit.tier_activity where id in (select id from rwabit.tier_activity where at<now()-interval '30 days' order by at limit 1024)`;
-    await tx`delete from rwabit.control where id in (select id from rwabit.control where ((id like 'venue-stage:%' or id like 'cex-batch:%' or id like 'coin-fallback:%' or id like 'dex-trades:%') and at<now()-interval '10 minutes') or (id like 'dex-hint:%' and at<now()-interval '7 days') or (id like 'worker-minute:%' and at<now()-interval '7 days') order by at limit 2048)`;
+    const controlsCleared =
+      await tx`delete from rwabit.control where id in (select id from rwabit.control where (id like 'stock-5m:%' and at<now()-${bounded("DB_HISTORY_RAW_HOURS", 48)}*interval '1 hour')
+ or (id like 'stock-1h:%' and at<now()-${bounded("DB_HISTORY_ROLLUP_DAYS", 30)}*interval '1 day')
+ or (id like 'stock-ref:%' and at<now()-interval '7 days')
+ or (id like 'stock-bars-5m:%' and substring(id from '^stock-bars-5m:([0-9]{1,8}):')::int<floor(extract(epoch from now()-interval '24 hours')/86400))
+ or (id like 'stock-bars-1h:%' and substring(id from '^stock-bars-1h:([0-9]{1,8}):')::int<floor(extract(epoch from now()-interval '30 days')/86400))
+ or (id like 'stock-history-progress:%' and at<now()-interval '7 days'
+ and not exists(select 1 from rwabit.control ref where ref.id like 'stock-ref:%' and ref.data->>'instrument'=substring(control.id from 24)))
+ or ((id like 'venue-stage:%' or id like 'cex-batch:%' or id like 'coin-fallback:%' or id like 'dex-trades:%') and at<now()-interval '10 minutes') or (id like 'dex-hint:%' and at<now()-interval '7 days') or (id like 'worker-minute:%' and at<now()-interval '7 days') order by at limit 2048)`;
     const scansCleared =
       await tx`delete from rwabit.scan where id in (select id from rwabit.scan where at<now()-${bounded("DB_SCAN_LOG_DAYS", 7)}*interval '1 day' limit 1024)`;
     await tx`delete from rwabit.quota where period < to_char(now() at time zone 'UTC'-interval '1 month','YYYY-MM')`;
@@ -55,6 +63,7 @@ async function batch(db: Sql, mode: ReturnType<typeof storageMode>) {
       rolledSamples: rolled.count,
       pending:
         rolled.count > 0 ||
+        controlsCleared.count === 2048 ||
         hoursCleared.count === 2048 ||
         routesCleared.count === 1024 ||
         scansCleared.count === 1024,

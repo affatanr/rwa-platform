@@ -1,0 +1,161 @@
+.body {
+  padding-top: 4px;
+}
+.intro {
+  color: var(--muted);
+  margin: 0 0 20px;
+}
+.choices {
+  display: grid;
+  gap: 10px;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 74px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 14px 16px;
+  text-align: left;
+  background: var(--surface);
+  transition:
+    background 160ms ease-out,
+    border-color 160ms ease-out,
+    transform 160ms ease-out;
+}
+.choice > span {
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+.choice strong {
+  font-size: 14px;
+}
+.choice small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.choice > svg:last-child {
+  color: var(--muted);
+}
+.choice:active {
+  transform: scale(0.985);
+}
+.walletIcon {
+  flex-shrink: 0;
+  border-radius: 9px;
+  object-fit: contain;
+}
+.readOnly {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  padding-top: 22px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.readOnly svg {
+  flex-shrink: 0;
+}
+.accountIdentity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0 24px;
+}
+.accountIdentity > div {
+  display: grid;
+  gap: 8px;
+}
+.accountIdentity strong {
+  font-size: 18px;
+}
+.connected {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.connected i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--positive);
+}
+.address {
+  padding: 16px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 8px;
+}
+.address small {
+  display: block;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.address code {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.7;
+  user-select: all;
+}
+.accountActions {
+  display: flex;
+  gap: 10px;
+  padding-top: 20px;
+}
+.accountActions button {
+  flex: 1;
+  min-height: 44px;
+}
+.error {
+  color: var(--negative);
+  font-size: 13px;
+  margin: 16px 0 0;
+  line-height: 1.5;
+}
+.noWallet {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+  padding: 28px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+.noWallet p {
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 0;
+  max-width: 36ch;
+}
+.spinner {
+  animation: walletSpin 1s linear infinite;
+}
+@keyframes walletSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .choice:hover:not(:disabled) {
+    background: var(--soft);
+    border-color: var(--orange);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .choice {
+    transition: none;
+  }
+  .choice:active {
+    transform: none;
+  }
+  .spinner {
+    animation: none;
+  }
+}
