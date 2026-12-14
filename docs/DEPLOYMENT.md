@@ -2,7 +2,9 @@
 
 ## Release gate · 14 December 2026
 
-**Hold continuous production ingestion and public TradFi display.** The [private verification](V0.4-VERIFICATION.md) produced simultaneous Exchange, Cross-Issuer and TradFi results (110 / 16 / 141 at 16:26:36 UTC). The single authorized run ended normally, released its lock and left zero claimed assets. It used 133 CoinGecko credits and 74 Alpaca worker calls. Its approval is exhausted.
+**Continuous production ingestion still requires separate approval.** The project owner confirmed Alpaca permission for public display in RWAbit. Keep the existing TradFi gates and restrict use to the authorized scope. The private verification produced simultaneous Exchange, Cross-Issuer and TradFi results (110 / 16 / 141 at 16:26:36 UTC). The single authorized run ended normally, released its lock and left zero claimed assets. It used 133 CoinGecko credits and 74 Alpaca worker calls. Its approval is exhausted.
+
+For container deployment follow the [Docker Compose runbook](DOCKER.md). It uses the same external Supabase database and host Caddy listener. Choose one supervisor per service. Never run the systemd worker alongside its Compose counterpart.
 
 The worker reached 4.80 recurring successes/min against a final scheduled 15.34/min. A corrected replay fits 4.41/min by extending COLD while preserving HOT/WARM targets. Isolated PostgreSQL replay confirmed the planner persists this schedule without postponing existing deadlines. A separate local rate-limit test admitted 185 historical and five current starts in a simulated minute. Sustained throughput still requires measurement on the target VM. WSL needed a private Windows VPN transport during verification. Do not copy that helper, local environment, captures or diagnostics onto the VM. Use direct verified TLS from the host. A VM has not been provisioned or tested.
 
@@ -105,8 +107,8 @@ Use the following settings.
 | `INGEST_ENABLED` | Keep `false`. This guide does not authorize upstream ingestion. |
 | `COINGECKO_PRO_API_KEY` and budget/window variables | Worker/server only. Populate only from the approved account and verified current billing window, remaining quota, rate limit, and expiry. Do not guess account values. With ingestion disabled, the worker must not make market-data calls. |
 | `TRUST_PROXY` | Default to `false`. Set `true` on web only after verifying the loopback binding and Caddy header replacement below. Otherwise all callers share a local rate bucket. |
-| `TRADFI_ENABLED`, `TRADFI_DISPLAY_APPROVED`, `TRADFI_REDISTRIBUTION_CONFIRMED` | All `false`. Public display and history require written permission. See [provider review](MARKET-DATA.md#tradfi-v04). |
-| `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Worker only. Leave blank until licensed. Use a dedicated [Alpaca paper account](https://app.alpaca.markets/signup) for the matching calendar and instruments. |
+| `TRADFI_ENABLED`, `TRADFI_DISPLAY_APPROVED`, `TRADFI_REDISTRIBUTION_CONFIRMED` | Set all three to `true` in both services for the approved RWAbit display after checking the [existing derived data and retention scope](MARKET-DATA.md#tradfi-v04). Disable all three if the intended use falls outside the grant. |
+| `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Worker only. Use the authorized [Alpaca paper account](https://app.alpaca.markets/signup) for the matching calendar and instruments. |
 
 Supabase Free's direct database connection is IPv6-only unless the project has the paid IPv4 add-on. The shared Session pooler is IPv4 and supports session behavior; it is suitable for this persistent VM and worker. Use the exact project-provided connection details. See [Supabase connection modes and IP support](https://supabase.com/docs/guides/database/connecting-to-postgres). Never use a `NEXT_PUBLIC_` database or provider credential. Confirm TLS verification, connection grants, and the least-privilege role before starting services.
 

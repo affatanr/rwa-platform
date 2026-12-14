@@ -1,0 +1,73 @@
+x-runtime: &runtime
+  init: true
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  mem_limit: 1g
+  pids_limit: 256
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+  secrets:
+    - supabase_ca
+
+services:
+  web:
+    <<: *runtime
+    networks: [frontend]
+    image: rwabit-web:${RWABIT_IMAGE_TAG:-0.4.0}
+    build:
+      context: .
+      target: web
+    env_file:
+      - path: ${RWABIT_WEB_ENV_FILE:-/etc/rwabit/web.env}
+        format: raw
+    environment:
+      DATABASE_CA_FILE: /run/secrets/supabase_ca
+      INGEST_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${RWABIT_PORT:-3000}:3000"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/.next/cache:size=128m,uid=1000,gid=1000
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health',{signal:AbortSignal.timeout(4000)}).then(async r=>process.exit(r.ok && (await r.json()).status==='available' ? 0 : 1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    <<: *runtime
+    networks: [ingestion]
+    profiles: [worker]
+    image: rwabit-worker:${RWABIT_IMAGE_TAG:-0.4.0}
+    build:
+      context: .
+      target: worker
+    env_file:
+      - path: ${RWABIT_WORKER_ENV_FILE:-/etc/rwabit/worker.env}
+        format: raw
+    environment:
+      DATABASE_CA_FILE: /run/secrets/supabase_ca
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    stop_grace_period: 90s
+
+networks:
+  frontend: {}
+  ingestion: {}
+
+secrets:
+  supabase_ca:
+    file: ${RWABIT_CA_FILE:-/etc/rwabit/supabase-prod-ca-2021.crt}

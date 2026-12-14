@@ -29,11 +29,11 @@ end
 
 ## TradFi vs DeFi · v0.4
 
-[Open the scanner](http://localhost:3000/?mode=tradfi) for reported token USD versus IEX USD per listed share. The worker uses existing Solana markets and batches stock references independently. The public feed stays off until all three TradFi flags are enabled with written display and retention rights. See [feed selection and timing](docs/MARKET-DATA.md#tradfi-v04) and the [production deployment guide](docs/DEPLOYMENT.md).
+[Open the scanner](http://localhost:3000/?mode=tradfi) for reported token USD versus IEX USD per listed share. The worker uses existing Solana markets and batches stock references independently. The project owner has confirmed Alpaca permission for public display in RWAbit. Both services still require all three TradFi flags for the approved use. See [feed selection and timing](docs/MARKET-DATA.md#tradfi-v04) and the [production deployment guide](docs/DEPLOYMENT.md).
 
 On the scanner, select **Highest premium** or **Largest discount** to sort all matching markets before pagination. On a stock page, **Available Token Markets** defaults to lowest price. Select a row to update the dropdown, market card, metrics, link and chart. Gaps in the token series stay empty even when IEX bars are available.
 
-For a private, already authorized local setup, run `env TRUST_PROXY=false INGEST_ENABLED=false npm run dev -- --hostname 127.0.0.1`. A separate approved worker reads the existing environment with `env TRUST_PROXY=false npm run worker`. Check `npm run worker:status` before and during the run, then after Ctrl-C. Check the lease, complete active minutes, queue delay by lane, Alpaca calls, history cursors, failures and credit ledger. Keep all three TradFi flags false in any public environment or video until rights are documented. Never copy local credentials to the web service.
+For a private, already authorized local setup, run `env TRUST_PROXY=false INGEST_ENABLED=false npm run dev -- --hostname 127.0.0.1`. A separate approved worker reads the existing environment with `env TRUST_PROXY=false npm run worker`. Check `npm run worker:status` before and during the run, then after Ctrl-C. Check the lease, complete active minutes, queue delay by lane, Alpaca calls, history cursors, failures and credit ledger. Keep the feed disabled for uses outside the approved scope. Never copy local credentials to the web service.
 
 Watchlist and Portfolio require a connected Solana Wallet Standard account. Saved items remain local to this browser across disconnects. The header account dialog provides copy and disconnect actions. No wallet signatures are requested.
 
@@ -89,6 +89,8 @@ The worker reads RWA tickers, verifies native USDC or USDT market identities, an
 The Portfolio reads the connected public account. It reads SPL Token and Token-2022 accounts, sums raw balances by exact mint, and values recognized holdings using the highest fresh eligible price. Each holding identifies the venue and the price timestamp. Holdings with unknown prices are excluded from the valued total. No signing or transaction APIs are used.
 
 ## Database and deployment
+
+The [Docker Compose runbook](docs/DOCKER.md) covers separate web and worker images, isolated local checks, runtime credentials and rollback. The default profile starts only the web service.
 
 Use the dedicated Supabase Session pooler locally. On a fresh checkout, download the project CA from [Supabase Database Settings → SSL Configuration](https://supabase.com/docs/guides/platform/ssl-enforcement). Save it as `certs/supabase-prod-ca-2021.crt` or set `DATABASE_CA_FILE` to its path. Git ignores the local certificate directory. TLS verification stays enabled. The migration guard compares the connection target with the project-scoped local MCP configuration or an explicitly supplied `RWABIT_PROJECT_REF` in environments without local tooling. Keep credentials on the server. Use a separate migration role and least-privileged runtime roles when deploying. Deploy the web process and long-running worker separately. Public web hosting, billing changes and activation require separate approval.
 

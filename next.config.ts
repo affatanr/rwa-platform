@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 const config: NextConfig = {
+  output: process.env.RWABIT_STANDALONE === "1" ? "standalone" : undefined,
   async headers() {
     return [
       {
