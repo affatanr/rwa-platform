@@ -57,7 +57,7 @@ Official documentation was reviewed through CoinGecko Docs MCP and the published
 
 Successful requests consume monthly credits. HTTP errors count toward rate limits. On-chain cache hits may be served without an additional credit, so forecasts conservatively reserve for successful calls unless runtime accounting establishes otherwise. [Usage credits](https://docs.coingecko.com/reference/authentication#usage-credits) · [Account usage](https://docs.coingecko.com/reference/api-usage)
 
-The operator-approved live probe matched six fresh stablecoin markets on MEXC using one exchange request. The individual RWA baseline needed four requests across MCD, MSFT, META and NFLX. Separate requests returned 20 ranked category pools, 50 of 50 exact Solana token identities and 50 of 50 verified pool identities. The account ledger increased by nine attempts and nine credits, including one account-usage request. Queried coverage and table sizes were unchanged. [Live results and accounting](V0.2.1-PROGRESS.md#live-verification)
+The operator-approved live probe matched six fresh stablecoin markets on MEXC using one exchange request. The individual RWA baseline needed four requests across MCD, MSFT, META and NFLX. Separate requests returned 20 ranked category pools, 50 of 50 exact Solana token identities and 50 of 50 verified pool identities. The account ledger increased by nine attempts and nine credits, including one account-usage request. Queried coverage and table sizes were unchanged.
 
 ## DEX discovery optimization
 
@@ -74,3 +74,66 @@ The approved 9 December 2026 live sample completed at 16:49 UTC in 23.3 seconds.
 | Account reconciliation | 1 | Total ledger change of 12 attempts and 12 credits. Accounted use rose from 11,785 to 11,797. |
 
 The probe preserved the 340 stored pool proofs, 398 completed mappings, 28 eligible DEX markets, earliest deadlines and table sizes. The lease was free after it ran. The new worker prioritizes mint and pool batches, defers individual work unsupported by stored evidence, and uses recent pool activity to select trade requests. Actual freshness and route coverage under continuous operation depend on real trading activity.
+
+## Operator procedures
+
+Run from the repository root in Bash. The replay requires a private export. The worker commands below consume quota and require explicit approval. Keep credentials out of shell commands and logs.
+
+### First approved DEX backfill
+
+Use the existing database and billing period. The operating checks below read the database. The offline audit requires the private export under `.local/audit/`.
+
+```bash
+nvm use
+npm run db:check
+npm run worker:status
+npm run worker:activity
+npm run audit:dex
+```
+
+Check the worker lease, account-wide headroom, provider expiry, directory freshness and number of pending mint mappings. The dashboard supplies the UTC billing boundaries. A newly created period ledger also requires a confirmed usage baseline. Restarts within that period reuse the ledger. `RWABIT_RPM_CAP` optionally lowers the working rate.
+
+After approval for provider spending, run one bounded step while the worker is stopped. It acquires the leader lock, reconciles usage if due, checks the plan, and processes at most one token-pool page or one due pool batch. It saves its cursor and exits. It can use up to two provider attempts, including quota reconciliation.
+
+```bash
+INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker -- --dex-step
+npm run worker:status
+npm run worker:activity
+```
+
+After approval for continuous ingestion, start the regular worker in its own terminal. It resumes pending backfill and scheduled assets. Fresh, eligible ticker observations are required before a verified pool can contribute a public discrepancy. Check status as jobs complete. Use Ctrl-C to stop the worker.
+
+```bash
+INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker
+```
+
+### Bounded batch verification
+
+The batch-first planner and compact Scanner controls passed offline verification. On 9 December an approved live probe matched six fresh MEXC markets in one request and confirmed 50-address token and pool batches. The probe used nine credits. See the batch contract review above. Use the existing database schema and local settings.
+
+After explicit approval for paid verification, run the bounded sample with the continuous worker stopped.
+
+```bash
+npm run db:check
+npm run worker:status
+INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker -- --verify-batches
+npm run worker:status
+```
+
+The sample allows up to 14 requests including account reconciliation. It compares individual and exchange tickers for the same venue and checks category, token and pool endpoint support. It records verified batch capacity and uses normal accounting. Start the continuous worker only with separate approval.
+
+For an explicitly approved DEX discovery comparison, run `INGEST_ENABLED=true TRADFI_ENABLED=false npm run worker -- --verify-dex-optimization` while the worker lease is free. The command caps the sample at 12 CoinGecko attempts, including quota reconciliation. It compares category, exact-mint batch, quote-side pool filter and individual discovery, checks verified trades, and leaves market and discovery records untouched.
+
+## Public scanner snapshot
+
+Anonymous reads of the hosted application at 09:29 UTC returned the following counts. No wallet or direct provider requests were needed.
+
+| Public read | Observation |
+| --- | --- |
+| `/api/overview` at 09:29:42 UTC | 678 tracked stock records with Solana products, 32 venues and 197 current Exchange comparisons. The latest scan time was 09:29:41 UTC. |
+| `/api/venues` at 09:29:42 UTC | 24 CEX and 8 DEX venue IDs across observed markets. |
+| `/api/opportunities` in Cross-Issuer mode at 09:29:46 UTC | 17 results. The scanner summary showed 15 distinct equities and three active issuers. |
+
+The [read queries](../src/db/reads.ts) count eligible assets separately from current routes. The independently refreshed Exchange list returned 199 rows in total while the overview displayed 197. These reads do not form an atomic snapshot. Venue totals do not imply a fresh route for every venue or stock. The [December 14 verification](DEPLOYMENT.md) also recorded all three modes returning results together.
+
+Token market data powered by [CoinGecko API](https://www.coingecko.com/en/api/). On-chain data provided by [GeckoTerminal](https://www.geckoterminal.com/).
