@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ArrowUpRight, Search, Star, Wallet } from "lucide-react";
 import type { Leg } from "@/lib/model";
 import { money, pct } from "@/lib/money";
-import { AssetName, Empty, StarButton } from "./ui";
+import { AssetName, Empty, MarketAttribution, StarButton } from "./ui";
 import { stamp, useLocal, useRead, pendingCoverage } from "./state";
 import { useWallet } from "./wallet";
 import "./watchlist.css";
@@ -283,6 +283,7 @@ function Monitoring() {
           </button>
         </div>
       )}
+      {rows.length > 0 && <MarketAttribution />}
       {rows.length ? (
         <div
           className="tableScroll watchTableScroll"

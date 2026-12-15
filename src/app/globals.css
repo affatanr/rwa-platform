@@ -130,6 +130,25 @@ small,
 small {
   font-size: 12px;
 }
+.marketAttribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 16px;
+  line-height: 1.5;
+  padding: 0 18px 9px;
+}
+.padded > .marketAttribution {
+  padding: 8px 0 0;
+}
+.marketAttribution a {
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+.marketAttribution a:is(:hover, :focus-visible) {
+  color: var(--orange);
+  text-decoration-color: currentColor;
+}
 code {
   font-size: 12px;
   overflow-wrap: anywhere;

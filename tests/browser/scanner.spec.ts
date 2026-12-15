@@ -174,6 +174,17 @@ for (const width of [1440, 1024, 390])
     await expect(
       page.getByRole("columnheader", { name: "Pair / Route" }),
     ).toBeVisible();
+    const sources = page.locator("main .marketAttribution");
+    await expect(sources).toBeVisible();
+    await expect(
+      sources.getByRole("link", { name: "Powered by CoinGecko API" }),
+    ).toHaveAttribute("href", "https://www.coingecko.com/en/api/");
+    await expect(
+      sources.getByRole("link", {
+        name: "On-chain data provided by GeckoTerminal",
+      }),
+    ).toHaveAttribute("href", "https://www.geckoterminal.com/");
+    await expect(sources).not.toContainText("Alpaca");
     await expect(
       page.getByRole("link", { name: "Details for EXM" }),
     ).toBeAttached();
@@ -184,6 +195,7 @@ for (const width of [1440, 1024, 390])
     ).toBe(true);
     await page.getByRole("button", { name: "Switch to dark theme" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(sources).toBeVisible();
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.getByRole("button", { name: "Cross-Issuer" }).click();

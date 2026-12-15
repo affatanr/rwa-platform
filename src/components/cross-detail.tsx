@@ -12,7 +12,14 @@ import { issuerNames } from "./priority";
 import { money, pct } from "@/lib/money";
 import { lowVolume, volumeWarning } from "@/lib/quality";
 import { Chart } from "./charts";
-import { BackButton, StockLogo, Empty, OutLink, StarButton } from "./ui";
+import {
+  BackButton,
+  StockLogo,
+  Empty,
+  MarketAttribution,
+  OutLink,
+  StarButton,
+} from "./ui";
 import { stamp, useRead } from "./state";
 import "./cross-detail.css";
 
@@ -155,6 +162,7 @@ function History({
               intervals.
             </p>
           )}
+          <MarketAttribution />
         </>
       ) : (
         <p className="subtitle" role="status">
@@ -415,6 +423,7 @@ function ObservedMarkets({
           </select>
         </label>
       </div>
+      <MarketAttribution />
       <div className="tableScroll">
         <table>
           <thead>
@@ -678,6 +687,7 @@ export function CrossDetail({
               No fresh, aligned cross-issuer comparison in {unit}.
             </p>
           )}
+          <MarketAttribution />
         </div>
       </section>
       <ObservedMarkets

@@ -5,7 +5,7 @@ import { Wallet, PieChart, ArrowRight } from "lucide-react";
 import type { Leg, Token } from "@/lib/model";
 import { money } from "@/lib/money";
 import { stamp, pendingCoverage, useRead } from "./state";
-import { AssetName, Empty, OutLink } from "./ui";
+import { AssetName, Empty, MarketAttribution, OutLink } from "./ui";
 import { useWallet } from "./wallet";
 import styles from "./portfolio.module.css";
 type Holding = {
@@ -297,6 +297,7 @@ function Holdings({ address }: { address: string }) {
             {rows.length} token{rows.length === 1 ? "" : "s"}
           </span>
         </div>
+        <MarketAttribution context="portfolio" />
         <div className="tableScroll">
           <table>
             <thead>

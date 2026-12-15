@@ -12,6 +12,7 @@ import { pendingCoverage, useRead, stamp, duration } from "./state";
 import {
   AssetName,
   Empty,
+  MarketAttribution,
   Pager,
   StarButton,
   OutLink,
@@ -130,6 +131,7 @@ export function Assets() {
             <IssuerOptions />
           </select>
         </div>
+        <MarketAttribution />
         <div className="tableScroll">
           <table>
             <thead>
@@ -443,6 +445,7 @@ export function AssetDetail({ id }: { id: string }) {
           ) : (
             <p>Aggregate chart unavailable.</p>
           )}
+          <MarketAttribution />
         </section>
         <section className="panel padded">
           <h2>Solana instruments</h2>
@@ -470,6 +473,7 @@ export function AssetDetail({ id }: { id: string }) {
       </div>
       <section className="panel padded">
         <h2>Observed markets</h2>
+        {!!a.markets.length && <MarketAttribution />}
         {a.markets.map((l) => (
           <div className="listing" key={l.id}>
             <LegLine l={l} />
@@ -505,6 +509,7 @@ export function AssetDetail({ id }: { id: string }) {
             </button>
           ))}
         </div>
+        <MarketAttribution context={mode === "tradfi" ? "tradfi" : undefined} />
         {mode === "issuer" ? (
           <RelatedIssuers id={id} />
         ) : mode !== "exchange" ? (
@@ -695,6 +700,7 @@ export function Detail({ id }: { id: string }) {
             remain gaps.
           </Empty>
         )}
+        <MarketAttribution />
       </section>
     </>
   );

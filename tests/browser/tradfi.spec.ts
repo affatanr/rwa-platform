@@ -195,6 +195,11 @@ for (const theme of ["light", "dark"] as const) {
       await mockReads(page);
       await page.goto("/?mode=tradfi");
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const credits = page.locator("main .marketAttribution");
+      await expect(credits).toContainText("Stock reference from Alpaca (IEX)");
+      await expect(credits).toContainText(
+        "Token markets · Powered by CoinGecko API",
+      );
       await expect(
         page.getByRole("columnheader", { name: "Stock reference" }),
       ).toBeVisible();
@@ -236,6 +241,14 @@ for (const theme of ["light", "dark"] as const) {
         page.getByRole("heading", { name: "Signed premium / discount" }),
       ).toBeVisible();
       await expect(page.locator(".chart")).toHaveCount(2);
+      await expect(credits).toHaveCount(2);
+      for (const credit of await credits.all()) {
+        await expect(credit).toBeVisible();
+        await expect(credit).toContainText("Stock reference from Alpaca (IEX)");
+        await expect(credit).toContainText(
+          "On-chain data provided by GeckoTerminal",
+        );
+      }
       await page.getByRole("button", { name: "7D", exact: true }).click();
       await expect(page.getByText(/Hourly observations/)).toBeVisible();
       const historyRequest = page.waitForRequest(

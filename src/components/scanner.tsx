@@ -20,7 +20,14 @@ import {
 import { ColumnPicker } from "./columns";
 import { lowVolume, volumeWarning } from "@/lib/quality";
 import { defaults, FilterPanel, type Filters } from "./filters";
-import { AssetName, DialogBox, Empty, Pager, StarButton } from "./ui";
+import {
+  AssetName,
+  DialogBox,
+  Empty,
+  MarketAttribution,
+  Pager,
+  StarButton,
+} from "./ui";
 import { duration, stamp, useLocal, useRead, pendingCoverage } from "./state";
 import type { Mode, Page, Pair, Summary, Venue } from "@/lib/model";
 import type { IssuerComparison, IssuerPage } from "@/lib/cross-types";
@@ -529,6 +536,7 @@ function ScannerTable({
           })}
         </div>
       )}
+      <MarketAttribution />
       <div className="tableScroll">
         <table
           className={

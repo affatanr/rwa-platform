@@ -20,6 +20,7 @@ import {
   BackButton,
   DialogBox,
   Empty,
+  MarketAttribution,
   OutLink,
   Pager,
   StarButton,
@@ -320,6 +321,7 @@ export function TradfiTable({
           )}
         </div>
       )}
+      <MarketAttribution context="tradfi" />
       <div className="tableScroll">
         <table className="scannerTable tradfiTable">
           <thead>
@@ -553,6 +555,7 @@ function History({ id, row }: { id: string; row: StockRow }) {
               No comparable premium observations in this range.
             </p>
           )}
+          <MarketAttribution context="tradfi" />
         </>
       ) : (
         <Empty
@@ -634,6 +637,7 @@ function AvailableMarkets({
           </select>
         </label>
       </div>
+      <MarketAttribution context="tradfi" />
       <div
         className="tableScroll"
         role="region"

@@ -15,6 +15,32 @@ import { useLocal } from "./state";
 import { useWallet } from "./wallet";
 import "./detail.css";
 
+export function MarketAttribution({
+  context,
+}: {
+  context?: "tradfi" | "portfolio";
+}) {
+  return (
+    <small className="marketAttribution">
+      {context === "tradfi" && <span>Stock reference from Alpaca (IEX)</span>}
+      {context === "portfolio" && <span>Balances from Solana RPC</span>}
+      <span>
+        {context && "Token markets · "}
+        <a
+          href="https://www.coingecko.com/en/api/"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Powered by CoinGecko API
+        </a>
+      </span>
+      <a href="https://www.geckoterminal.com/" target="_blank" rel="noreferrer">
+        On-chain data provided by GeckoTerminal
+      </a>
+    </small>
+  );
+}
+
 export function BackButton({
   href,
   children,
