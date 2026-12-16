@@ -66,7 +66,7 @@ it("persists a feasible replan for the observed recovery load and distinguishes 
     const after = await workerStatus(db);
     expect(after.plan).toMatchObject({
       counts: [1, 3, 43, 83, 548],
-      intervals: [60, 120, 1559, 21600, 1209600],
+      intervals: [120, 180, 972, 21600, 1209600],
       capacityOverload: true,
       capacityEvidence: { minutes: 5, successes: 24, scanProcessingMs: 293691 },
     });
@@ -75,11 +75,20 @@ it("persists a feasible replan for the observed recovery load and distinguishes 
       after.throughput.completeActiveMinutes.sufficientForRecurringDemand,
     ).toBe(true);
     expect(after.throughput.sufficientForRecurringDemand).toBe(true);
-    expect(after.throughput.rollingWindowSufficientForRecurringDemand).toBeNull();
+    expect(
+      after.throughput.rollingWindowSufficientForRecurringDemand,
+    ).toBeNull();
     expect(after.plan.forecastTotal).toBeLessThanOrEqual(450000);
     const [check] =
-      await db`select count(*)::int as assets,count(*) filter(where due>now()+interval '1 minute')::int as deferred from rwabit.eligible_asset where tier=2 and schedule->>'interval'='1559'`;
+      await db`select count(*)::int as assets,count(*) filter(where due>now()+interval '1 minute')::int as deferred from rwabit.eligible_asset where tier=2 and schedule->>'interval'='972'`;
     expect(check).toMatchObject({ assets: 43, deferred: 0 });
+    await db`update rwabit.control set data=data||'{"egressWaitMs":10000}'::jsonb where id like 'worker-minute:%'`;
+    const paced = await rebalance(db, true);
+    expect(paced.intervals[2]).toBeGreaterThan(after.plan.intervals[2]);
+    expect(paced.forecastTotal).toBeLessThanOrEqual(after.plan.forecastTotal);
+    expect((await workerStatus(db)).plan.capacityEvidence.egressWaitMs).toBe(
+      50000,
+    );
   } finally {
     vi.unstubAllEnvs();
     await db.end();

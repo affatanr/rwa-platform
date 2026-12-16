@@ -25,12 +25,25 @@ export async function recoveryAssets(db: Sql) {
   return rows.map((r) => String(r.id));
 }
 
+// Immutable claim metadata is keyed by the DB digest, never just the stock ID.
+// Capture the offered entries before awaiting SQL so another lane's eviction
+// cannot invalidate this claim. Bounded to 96 x 32 KiB per worker.
+type Metadata = {
+  data: unknown;
+  tokens: unknown;
+  aliases: unknown;
+  batchCoverage: unknown;
+};
+const claimMetadata = new WeakMap<Sql, Map<string, Metadata>>();
 export async function claimDue(db: Sql, recovery: string[] = []) {
+  let remembered = claimMetadata.get(db);
+  if (!remembered) claimMetadata.set(db, (remembered = new Map()));
+  const offered = new Map(remembered);
   // A single statement locks and claims one job. Service debt guarantees
   // discovery and slow tiers a turn even with permanently overdue priority.
   // When three other claims are still outstanding, protect the last slot
   // for an imminent priority deadline. Service debt still takes precedence.
-  const [job] = await db`with candidates as (
+  const [result] = await db`with candidates as (
       select id,due,array_position(${db.array(recovery)}::text[],id) recovery,
       case when coalesce(schedule->>'retry','')='venue' then 'priority'
       when not ${inspected(db)} then 'discovery'
@@ -55,11 +68,32 @@ export async function claimDue(db: Sql, recovery: string[] = []) {
     ), claimed as (
       update rwabit.asset a set schedule=coalesce(a.schedule,'{}')||jsonb_build_object('claimedDue',c.scheduled),due=now()+interval '2 minutes'
       from chosen c where c.id=a.id and not coalesce(a.schedule?'claimedDue',false)
-      returning a.*,c.scheduled,c.lane,c.recovery
+      returning a.id,a.verified,a.tier,a.mapped,a.scanned,c.scheduled,c.lane,c.recovery,
+        jsonb_build_object('data',a.data,'tokens',a.tokens,'aliases',a.schedule->'aliases',
+          'batchCoverage',a.schedule->'batchCoverage') metadata,
+        (a.schedule-array['aliases','batchCoverage','dexRejections','dexTicker','claimedDue','error','priorSpread','priorMarkets'])
+          ||jsonb_build_object('dexTicker',case when jsonb_typeof(a.schedule->'dexTicker')='object' then (a.schedule->'dexTicker')-'rows'-'times' end) schedule
     ), debt as (
       insert into rwabit.control(id,data) select 'queue-service',jsonb_build_object(lane,${Date.now()}::bigint) from claimed
       on conflict(id) do update set data=control.data||excluded.data,at=now()
-    ) select * from claimed`;
+    ), hashed as materialized (
+      select *, encode(sha256(convert_to(metadata::text,'UTF8')),'hex') digest from claimed
+    ) select (to_jsonb(h)-'metadata')||case when digest=any(${db.array([...offered.keys()])}::text[])
+        then '{}'::jsonb else jsonb_build_object('payload',metadata) end job from hashed h`;
+  const job = result?.job as import("postgres").Row | undefined;
+  if (!job) return;
+  const payload = job.payload ?? offered.get(job.digest);
+  if (!job.payload || Buffer.byteLength(JSON.stringify(payload)) <= 32768) {
+    remembered.delete(job.digest);
+    remembered.set(job.digest, payload);
+    if (remembered.size > 96)
+      remembered.delete(remembered.keys().next().value!);
+  }
+  const { data, tokens, aliases, batchCoverage } = structuredClone(payload);
+  job.data = data;
+  job.tokens = tokens;
+  Object.assign(job.schedule, { aliases, batchCoverage });
+  delete job.payload;
   if (job?.recovery) recovery.splice(recovery.indexOf(job.id), 1);
   return job;
 }

@@ -1,12 +1,15 @@
+import { createMeter } from "./egress";
 import postgres from "postgres";
 import { readFileSync } from "node:fs";
 let connection: ReturnType<typeof postgres> | undefined;
 export function connect(
   url = process.env.DATABASE_URL,
   onStatement?: () => void,
+  role?: "web" | "worker",
 ) {
   if (!url) throw Error("Database configuration missing");
-  return postgres(url, {
+  const meter = role ? createMeter(role, onStatement) : undefined;
+  const db = postgres(url, {
     ssl: {
       rejectUnauthorized: true,
       ca: readFileSync(
@@ -16,15 +19,20 @@ export function connect(
     },
     prepare: false,
     max: 2,
-    idle_timeout: 15,
+    idle_timeout: role ? 90 : 15,
     connect_timeout: 8,
     onnotice: () => {},
-    ...(onStatement ? { debug: onStatement } : {}),
-    connection: { application_name: "rwabit", statement_timeout: 15000 },
+    ...(meter?.options ?? (onStatement ? { debug: onStatement } : {})),
+    connection: {
+      application_name: role ? "rwabit-" + role : "rwabit",
+      statement_timeout: 15000,
+    },
   });
+  meter?.register(db);
+  return db;
 }
 export function sql() {
-  return (connection ??= connect());
+  return (connection ??= connect(undefined, undefined, "web"));
 }
 export async function identity(
   url: string | undefined,

@@ -1,3 +1,4 @@
+import { flushEgress } from "../src/db/egress";
 import { liveWorker } from "../src/worker/live";
 import { stockWindow } from "../src/worker/alpaca";
 import { connect, identity } from "../src/db/client";
@@ -43,7 +44,7 @@ async function main() {
   }
   const url = process.env.WORKER_DATABASE_URL || process.env.DATABASE_URL;
   let databaseStatements = 0;
-  const db = connect(url, () => databaseStatements++);
+  const db = connect(url, () => databaseStatements++, "worker");
   const shutdown = new AbortController();
   let stopping = false;
   process.once("SIGINT", () => {
@@ -187,6 +188,7 @@ async function main() {
       pinned.release();
     }
   } finally {
+    await flushEgress(db);
     await db.end();
   }
 }

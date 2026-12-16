@@ -186,11 +186,61 @@ export const poolList = z.object({
   included: z.array(includedResource).optional(),
 });
 const include = "include=base_token,quote_token,dex";
+type ProofSnapshot = {
+  rows: Map<string, { digest: string; data: PoolProof }>;
+  bytes: number;
+};
+const proofSnapshots = new WeakMap<Sql, Map<string, ProofSnapshot>>();
+const proofCacheBytes = 4 * 1024 * 1024;
+const proofCacheEntries = 512;
 export async function assetProofs(db: Sql, asset: string) {
-  const rows =
-    await db`select data from rwabit.control where id like 'dex-pool:%' and data->>'asset'=${asset} and (data->>'verified')::bigint>${Date.now() - 7 * day}
-    and not exists(select 1 from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens)t where upper(t->>'mint')=upper(control.data->>'base') and (a.id<>control.data->>'asset' or t->>'id'<>control.data->>'coin' or t->>'issuer'<>control.data->>'issuer' or t->>'mint'<>control.data->>'base'))`;
-  return rows.map((r) => r.data as PoolProof);
+  let cache = proofSnapshots.get(db);
+  if (!cache) proofSnapshots.set(db, (cache = new Map()));
+  const prior = cache.get(asset);
+  // Always rerun the exact validity predicates: expiry, catalog conflicts and
+  // pool updates must invalidate immediately. Only the response bytes are cached.
+  const known = JSON.stringify(
+    Object.fromEntries(
+      [...(prior?.rows ?? [])].map(([id, r]) => [id, r.digest]),
+    ),
+  );
+  const delta = await db<
+    { id: string; digest: string; data: PoolProof | null }[]
+  >`
+    with proofs as (
+      select id,data from rwabit.control where id like 'dex-pool:%' and data->>'asset'=${asset}
+        and (data->>'verified')::bigint>${Date.now() - 7 * day}
+        and not exists(select 1 from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens)t
+          where upper(t->>'mint')=upper(control.data->>'base') and (a.id<>control.data->>'asset'
+            or t->>'id'<>control.data->>'coin' or t->>'issuer'<>control.data->>'issuer' or t->>'mint'<>control.data->>'base'))
+    ), fingerprint as materialized (select id,data,encode(sha256(convert_to(data::text,'UTF8')),'hex') digest from proofs)
+    select id,digest,data from fingerprint where (${known}::text::jsonb->>id) is distinct from digest
+    union all select k,null::text,null::jsonb from jsonb_object_keys(${known}::text::jsonb) keys(k)
+      where not exists(select 1 from fingerprint where id=k)`;
+  const rows = new Map(prior?.rows);
+  for (const { id, data, digest } of delta) {
+    if (data) rows.set(id, { digest, data });
+    else rows.delete(id);
+  }
+  const proofs = [...rows.keys()].sort().map((id) => rows.get(id)!.data);
+  const bytes =
+    !delta.length && prior
+      ? prior.bytes
+      : Buffer.byteLength(JSON.stringify([...rows]));
+  cache.delete(asset);
+  if (bytes <= proofCacheBytes) {
+    cache.set(asset, { rows, bytes });
+    let total = [...cache.values()].reduce(
+      (sum, entry) => sum + entry.bytes,
+      0,
+    );
+    while (cache.size > proofCacheEntries || total > proofCacheBytes) {
+      const key = cache.keys().next().value!;
+      total -= cache.get(key)!.bytes;
+      cache.delete(key);
+    }
+  }
+  return structuredClone(proofs);
 }
 
 type Mapping = {
@@ -354,11 +404,12 @@ export const poolRetryMs = (misses: number) =>
 export async function dexMaintenance(
   db: Sql,
   p: Provider,
+  discovery = true,
 ): Promise<DexResult | false> {
   const now = Date.now();
   const [settings] = await db`select
     (select least(50,greatest(1,(data->>'limit')::int)) from rwabit.control where id='pool-batch-entitlement' and at>now()-interval '1 hour') batch,
-    (select data from rwabit.control where id=${categoryKey}) category,
+    (select data from rwabit.control where id=${categoryKey} and ${discovery}::boolean) category,
     (select extract(epoch from at)*1000 from rwabit.control where id=${categoryKey}) "categoryAt",
     (select data from rwabit.control where id='dex-last-batch') previous,
     (select data-'scope' from rwabit.control where id='dex-batch-capability' and data->>'scope'=${capabilityScope()}) capability`;
@@ -371,11 +422,14 @@ export async function dexMaintenance(
     planLimit,
     Math.min(50, Number(settings.capability?.tokens ?? 1)),
   );
-  const jobs = await db<Mapping[]>`with mappings as (
+  const jobs = !discovery
+    ? []
+    : await db<Mapping[]>`with mappings as (
     select a.id asset,t,a.tier,count(*) over(partition by upper(t->>'mint')) owners
     from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens)t
   ), jobs as (select *,concat('dex-job:',asset,':',t->>'id',':',t->>'issuer',':',t->>'mint') job from mappings)
-  select j.asset,j.t,j.job,c.data state,c.at updated,
+  select j.asset,j.t,j.job,
+    case when coalesce((c.data->>'page')::int,0)>1 then c.data-'staged' else c.data end state,c.at updated,
     exists(select 1 from rwabit.eligible_market m where m.asset=j.asset and m.data->>'coin'=j.t->>'id'
       and m.data->>'quoteId' in ('usd-coin','tether') and m.venue<>'ondo_global_markets') "hasMarket",
     exists(select 1 from rwabit.control proof where proof.id like 'dex-pool:%'
@@ -545,6 +599,7 @@ export async function dexMaintenance(
       return result;
     }
   }
+  if (!discovery) return false;
   if (
     (planLimit > 1 || settings.capability?.category === true) &&
     jobs.length &&
@@ -825,6 +880,14 @@ export async function dexMaintenance(
   }
   const token = job.t,
     page = job.state?.page || 1;
+  if (page > 1) {
+    // Pagination proofs can dwarf the scheduler state. Only the selected deep
+    // job needs them; pool refreshes and the other 99 candidates do not. Restore
+    // them before any selected-job write, including an entitlement pause.
+    const [saved] = await db<{ staged: PoolProof[] | null }[]>`
+      select data->'staged' staged from rwabit.control where id=${job.job}`;
+    if (job.state) job.state.staged = saved?.staged ?? [];
+  }
   if (page > 10 && limit === 1) {
     await persist(
       db,

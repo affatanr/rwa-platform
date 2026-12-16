@@ -7,12 +7,15 @@ import { getAddressDecoder } from "@solana/addresses";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { createConnection } from "node:net";
+import { runScan, planWork, runDex } from "../src/worker/pipeline";
+import { claimDue } from "../src/worker/queue";
 import { setTimeout as sleep } from "node:timers/promises";
 import { liveWorker } from "../src/worker/live";
 import { Provider } from "../src/worker/budget";
 import { rebalance } from "../src/worker/ranking";
 import { listingKey, tradingDate } from "../src/lib/tradfi";
-import { opportunities } from "../src/db/reads";
+import { catalogPage, opportunities } from "../src/db/reads";
 import { issuerPage } from "../src/db/cross-issuer";
 import { stockPage } from "../src/db/stock";
 
@@ -23,7 +26,33 @@ it("recovers all three scanners on one connection while IEX history is blocked, 
   const pg = await PGlite.create();
   const server = new PGLiteSocketServer({ db: pg, port: 0, host: "127.0.0.1" });
   await server.start();
+  let bytes = 0,
+    statements = 0;
+  const transport = {
+    socket: () => {
+      const socket = createConnection({
+        host: "127.0.0.1",
+        port: Number(server.getServerConn().split(":").at(-1)),
+      });
+      socket.on("data", (chunk) => {
+        bytes += chunk.length;
+      });
+      return socket;
+    },
+    debug: () => statements++,
+  };
+  async function measure(label: string, operation: () => Promise<unknown>) {
+    const start = bytes,
+      queries = statements;
+    await operation();
+    console.info(label, {
+      bytes: bytes - start,
+      queries: statements - queries,
+    });
+    return bytes - start;
+  }
   db = postgres("postgres://postgres@" + server.getServerConn() + "/postgres", {
+    ...transport,
     max: 1,
     prepare: false,
     onnotice: () => {},
@@ -205,6 +234,52 @@ it("recovers all three scanners on one connection while IEX history is blocked, 
     history.resolve();
     await running;
     expect(completed).toBe(8);
+    // Measure actual loopback PostgreSQL replies after startup, excluding
+    // fixture writes. Include a 96 KB issuer directory and warm claim metadata.
+    await db`update rwabit.control set data=jsonb_build_object('padding',repeat('x',95000)) ||
+      (select jsonb_object_agg(issuer,entries) from (select t->>'issuer' issuer,
+        jsonb_object_agg(t->>'id',t->>'mint') entries from rwabit.asset a cross join lateral
+        jsonb_array_elements(a.tokens)t group by 1) inventory) where id='issuer-directory-v1'`;
+    await db`update rwabit.asset set due=now()+interval '1 hour',mapped=now()-interval '2 days'`;
+    const legacy = await measure(
+      "directory body",
+      async () =>
+        db`select data from rwabit.control where id='issuer-directory-v1'`,
+    );
+    for (const label of ["changed claim", "warm claim"]) {
+      await db`update rwabit.asset set due=now(),schedule=schedule||'{"fullAt":0}'::jsonb where id='FA'`;
+      const wire = await measure(label, async () =>
+        expect(
+          await runScan(
+            db,
+            provider,
+            plan.intervals,
+            { mode: "normal", bytes: 0, pauseHistory: false },
+            true,
+          ),
+        ).toBe(true),
+      );
+      expect(wire).toBeLessThan(legacy / 8);
+    }
+    await db`update rwabit.control set at=now()-interval '1 minute' where id='tier-plan'`;
+    await measure("planning", () => planWork(db, provider));
+    await measure("empty claim", () => claimDue(db));
+    await measure("pool probe", () => runDex(db, provider, false));
+    await measure("exchange page", () => opportunities(new URLSearchParams()));
+    const repeated = await measure("exchange repeat", () =>
+      opportunities(new URLSearchParams()),
+    );
+    expect(repeated).toBeLessThan(500);
+    const catalog = new URLSearchParams("sort=spread&dir=desc");
+    await measure("catalog page", () => catalogPage(catalog));
+    const catalogHit = await measure("catalog repeat", () =>
+      catalogPage(catalog),
+    );
+    expect(catalogHit).toBeLessThan(500);
+    expect(
+      (await catalogPage(new URLSearchParams("sort=symbol&dir=desc"))).items[0]
+        .symbol,
+    ).toBe("FH");
     expect(
       await db`select id from rwabit.asset where schedule?'claimedDue'`,
     ).toHaveLength(0);

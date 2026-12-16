@@ -119,6 +119,10 @@ type Due = { next: number; failures: number };
 // One batch reservation per leader, including after restarts. No retries inside
 // a reservation. The independent IEX feed never uses a CoinGecko request.
 const directories = new WeakMap<Sql, Directory>();
+const listings = new WeakMap<
+  Sql,
+  Map<string, { asset: Asset; digest: string }>
+>();
 export async function stockStep(
   db: Sql,
   leader: Pick<Provider, "verifyLease">,
@@ -130,11 +134,11 @@ export async function stockStep(
     const [row] =
       await tx`select data from rwabit.control where id='stock-job' for update`;
     const due = row?.data as Due | undefined;
-    if (due && now < due.next) return null;
+    if (due && now < due.next) return { wait: due.next - now };
     await tx`insert into rwabit.control(id,data) values('stock-job',jsonb_build_object('next',${now + 60000}::bigint,'failures',${due?.failures ?? 0}::int)) on conflict(id) do update set data=excluded.data,at=now()`;
     return { failures: due?.failures ?? 0 };
   });
-  if (!reservation) return;
+  if ("wait" in reservation) return Math.min(300000, reservation.wait!);
   try {
     const health = await storageHealth(db);
     if (health.pauseHistory) throw Error("Storage paused");
@@ -184,18 +188,35 @@ export async function stockStep(
     }
 
     const match = stockIndex(dir.instruments);
+    const known =
+      listings.get(db) ?? new Map<string, { asset: Asset; digest: string }>();
+    const offered = new Map(known);
+    const digests = Object.fromEntries(
+      [...offered].map(([id, v]) => [id, v.digest]),
+    );
     const rows =
-      await db`select a.data,exists(select from rwabit.market m where m.asset=a.id) monitored
+      await db`with due as (select a.id,jsonb_build_object('id',a.id,'symbol',a.symbol,'name',a.data->'name','listing',a.data->'listing') data,
+ exists(select from rwabit.market m where m.asset=a.id) monitored
  from rwabit.eligible_asset a left join rwabit.control c on c.id='stock-ref:'||a.id
  where c.at is null or (c.data->>'instrument'='' and c.data->>'mappingVersion' is distinct from '2') or c.at<${new Date(dir.checked).toISOString()}::timestamptz
  or (c.data->>'key')::jsonb is distinct from jsonb_build_array(a.id,a.symbol,a.data->'listing'->>'security',a.data->'listing'->>'exchange')
- or (c.data->>'instrument'<>'' and (c.at<${new Date(clock.active ? Math.max(clock.active.open, now - 120000) : Math.max(clock.last.close, now - 3600000)).toISOString()}::timestamptz
+ or (c.data->>'instrument'<>'' and (c.at<${new Date(clock.active ? Math.max(clock.active.open, now - 145000) : Math.max(clock.last.close, now - 14400000)).toISOString()}::timestamptz
  or (c.data->>'reference' is null and c.at<now()-interval '5 minutes')))
- order by monitored desc,c.at nulls first,a.id limit 1500`;
+ order by monitored desc,c.at nulls first,a.id limit 1500),
+ hashed as materialized (select *,encode(sha256(convert_to(data::text,'UTF8')),'hex') digest from due)
+ select id,monitored,case when digest is distinct from (${JSON.stringify(digests)}::text::jsonb->>id)
+ then jsonb_build_object('asset',data,'digest',digest) end changed from hashed`;
     const refs: Record<string, ReferenceState> = {};
     const groups = [new Map<string, Asset[]>(), new Map<string, Asset[]>()];
     for (const row of rows) {
-      const a = row.data as Asset,
+      const entry = row.changed ?? offered.get(row.id);
+      if (!entry) throw Error("Missing listing snapshot");
+      if (row.changed && Buffer.byteLength(JSON.stringify(entry)) < 4096) {
+        if (known.size >= 1500 && !known.has(row.id))
+          known.delete(known.keys().next().value!);
+        known.set(row.id, entry);
+      }
+      const a = entry.asset as Asset,
         i = match(a);
       refs["stock-ref:" + a.id] = {
         mappingVersion: 2,
@@ -240,15 +261,24 @@ export async function stockStep(
             for (const a of group.get(s)!) delete refs["stock-ref:" + a.id];
         }
     }
-    const next = now + (rows.length === 1500 ? 10000 : 60000);
+    // A closed session has a fixed close. Wake at the next session edge,
+    // and keep checking for newly listed or previously missing references.
+    const interval = clock.active ? 150000 : 300000;
+    const boundary = clock.active?.close ?? clock.next.open;
+    const next = Math.min(
+      Date.now() + (rows.length === 1500 ? 10000 : interval),
+      boundary + 1000,
+    );
     await db.begin(async (tx) => {
       await leader.verifyLease(tx);
       await tx`insert into rwabit.control(id,data) select key,value from jsonb_each(${JSON.stringify({ ...refs, ...metadata, "stock-job": { next, failures: 0 } })}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
     });
     directories.set(db, dir);
+    listings.set(db, known);
     if (failed) throw failed;
     if (Date.now() < (clock.active?.close ?? clock.next.open))
       await recordStockSamples(db, leader, clock, now);
+    return Math.max(1000, next - Date.now() + 1000);
   } catch (error) {
     const failure = error instanceof AlpacaFailure ? error : null;
     const reason =

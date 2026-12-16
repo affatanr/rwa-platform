@@ -806,18 +806,18 @@ it("reserves recurring and discovery starts under sustained backlog and counts c
   const turns = await Promise.all(
     Array.from({ length: 4 }, () => claimDue(db, cohort)),
   );
-  expect(new Set(turns.map((r) => r.id)).size).toBe(4);
-  expect(turns.find((r) => r.id === "nvidia")?.recovery).toBeTruthy();
+  expect(new Set(turns.map((r) => r!.id)).size).toBe(4);
+  expect(turns.find((r) => r?.id === "nvidia")?.recovery).toBeTruthy();
   expect(cohort).not.toContain("nvidia");
   for (let i = 0; i < 4; i++) turns.push(await claimDue(db));
-  const lanes = turns.map((r) => r.lane);
+  const lanes = turns.map((r) => r!.lane);
   expect(new Set(lanes)).toEqual(
     new Set(["priority", "discovery", "background", "recurring"]),
   );
   expect(lanes.filter((l) => l === "priority").length).toBeGreaterThan(
     lanes.length / 2,
   );
-  const selected = new Set(turns.map((r) => r.id));
+  const selected = new Set(turns.map((r) => r!.id));
   for (let i = 0; i < 11; i++) {
     const r = await claimDue(db);
     if (r) selected.add(r.id);
@@ -1609,18 +1609,15 @@ it("serves cross-issuer scans, details and retained prices without provider requ
   const baseline =
     await db`select tier,schedule,due from rwabit.asset where id=${stock.id}`;
   const before = statements;
-  const meter = vi.fn();
   const [first, filtered] = await Promise.all([
-    issuerPage(new URLSearchParams(), meter),
-    issuerPage(new URLSearchParams("groups=DEX"), meter),
+    issuerPage(new URLSearchParams()),
+    issuerPage(new URLSearchParams("groups=DEX")),
   ]);
   expect(statements - before).toBe(1);
-  expect(meter).toHaveBeenCalledOnce();
-  const withHistory = await issuerPage(new URLSearchParams("history=1"), meter);
+  const withHistory = await issuerPage(new URLSearchParams("history=1"));
   expect(withHistory.items[0].trend?.[0]).toBeCloseTo((100 * 3) / 102);
   expect(withHistory.items[0].sampledMs).toBeNull();
-  await issuerPage(new URLSearchParams("history=1&minSpread=1"), meter);
-  expect(meter).toHaveBeenCalledTimes(2);
+  await issuerPage(new URLSearchParams("history=1&minSpread=1"));
   expect(statements - before).toBe(2);
   expect(first.items[0]).toMatchObject({
     assetTier: "WARM",
@@ -1636,21 +1633,19 @@ it("serves cross-issuer scans, details and retained prices without provider requ
   try {
     const scoped = new URLSearchParams("asset=example");
     clock.mockReturnValue(start + 6000);
-    expect((await issuerPage(scoped, meter)).total).toBe(0);
-    expect(meter).toHaveBeenCalledTimes(2); // expires even inside the cache lifetime
+    expect((await issuerPage(scoped)).total).toBe(0);
     const renewed = new Date(start + 7000).toISOString();
     await db`update rwabit.market set observed=${renewed},data=jsonb_set(data,'{observed}',to_jsonb(${renewed}::text)) where id='market-1'`;
     clock.mockReturnValue(start + 15000);
-    expect((await issuerPage(scoped, meter)).items[0]).toMatchObject({
+    expect((await issuerPage(scoped)).items[0]).toMatchObject({
       asset: stock.id,
       issuerCount: 2,
       registeredIssuerCount: 3,
       marketCount: 3,
     });
-    expect(
-      (await issuerPage(new URLSearchParams("asset=other"), meter)).total,
-    ).toBe(0);
-    expect(meter).toHaveBeenCalledTimes(3);
+    expect((await issuerPage(new URLSearchParams("asset=other"))).total).toBe(
+      0,
+    );
   } finally {
     clock.mockRestore();
   }
@@ -1748,5 +1743,45 @@ it("keeps the last free slot available for approaching HOT work but honors overd
   await db`insert into rwabit.control(id,data) values('queue-service',jsonb_build_object('recurring',${Date.now()}::bigint)) on conflict(id) do update set data=excluded.data`;
   expect(await claimDue(db)).toBeUndefined();
   await db`update rwabit.control set data='{}' where id='queue-service'`;
-  expect((await claimDue(db)).id).toBe("slot-cold");
+  expect((await claimDue(db))?.id).toBe("slot-cold");
+});
+
+it("opens a calendar period only through a reserved quota probe and keeps the global rate window", async () => {
+  for (const k of [
+    "COINGECKO_PERIOD_START",
+    "COINGECKO_PERIOD_END",
+    "COINGECKO_PERIOD_OPENING_USED",
+  ])
+    vi.stubEnv(k, "");
+  vi.stubEnv("COINGECKO_PRO_API_KEY", "fixture");
+  const { billingPeriod } = await import("../src/worker/schedule");
+  const period = billingPeriod();
+  await db`delete from rwabit.quota`;
+  await db`delete from rwabit.control where id in ('request-window','backoff')`;
+  const send = vi.fn(async () =>
+    Response.json({
+      monthly_call_credit: 500000,
+      current_remaining_monthly_calls: 490000,
+      current_total_monthly_calls: 10000,
+      rate_limit_request_per_minute: 3,
+    }),
+  );
+  vi.stubGlobal("fetch", send);
+  const p = new Provider(db);
+  await expect(p.get("/coins/fixture")).rejects.toThrow("Quota unavailable");
+  expect(send).not.toHaveBeenCalled();
+  await p.get("/key");
+  const [q] = await db`select * from rwabit.quota where period=${period.key}`;
+  expect(q.used).toBe(10000);
+  expect(q.attempts).toBe(1);
+  expect(q.checked).toBeTruthy();
+  await p.get("/coins/fixture");
+  await expect(new Provider(db).get("/rwas/fixture")).rejects.toThrow(
+    "Rate window full",
+  );
+  expect(send).toHaveBeenCalledTimes(2);
+  const { workerStatus } = await import("../src/worker/status");
+  const status = await workerStatus(db);
+  expect(status.credits?.lastReportedRemaining).toBe(490000);
+  expect(status.credits?.ceilingRemaining).toBe(439999);
 });

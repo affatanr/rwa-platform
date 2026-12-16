@@ -42,6 +42,58 @@ export async function tickerPoolHints(
 }
 
 const minute = 60000;
+type TradeRecord = {
+  asset: string;
+  coin: string;
+  issuer: string;
+  body: unknown;
+  observed: string;
+  next: number;
+};
+// The database remains the shared cache. Reuse an immutable response locally only
+// through its existing deadline, and bound memory on the small worker instance.
+const localTrades = new WeakMap<
+  Sql,
+  Map<string, { data: TradeRecord; until: number }>
+>();
+const maxTradeEntries = 32;
+const maxTradeBytes = 128 * 1024;
+function rememberTrade(
+  db: Sql,
+  key: string,
+  data: TradeRecord,
+  savedAt: number,
+) {
+  if (Buffer.byteLength(JSON.stringify(data)) > maxTradeBytes) return;
+  let cache = localTrades.get(db);
+  if (!cache) localTrades.set(db, (cache = new Map()));
+  cache.delete(key);
+  cache.set(key, { data, until: Math.min(data.next, savedAt + 10 * minute) });
+  while (cache.size > maxTradeEntries) cache.delete(cache.keys().next().value!);
+}
+
+async function savedTrades(db: Sql, keys: string[], now: number) {
+  const records = new Map<string, TradeRecord>();
+  const cache = localTrades.get(db);
+  for (const [key, entry] of cache ?? []) {
+    if (entry.until <= now) cache!.delete(key);
+    else if (keys.includes(key)) records.set(key, entry.data);
+  }
+  const missing = keys.filter((key) => !records.has(key));
+  if (missing.length) {
+    // Expired bodies cannot be reused; do not transfer up to 128 KiB per token
+    // just to learn that its existing deadline has passed.
+    const rows = await db<{ id: string; data: TradeRecord; savedAt: number }[]>`
+      select id,data,extract(epoch from at)*1000 as "savedAt" from rwabit.control
+      where id=any(${db.array(missing)}::text[]) and at>now()-interval '10 minutes'
+        and (data->>'next')::numeric>${now}`;
+    for (const row of rows) {
+      records.set(row.id, row.data);
+      rememberTrade(db, row.id, row.data, Number(row.savedAt));
+    }
+  }
+  return records;
+}
 const sameToken = (a: Leg, p: PoolProof) =>
   a.mint === p.base &&
   a.coin === p.coin &&
@@ -112,9 +164,7 @@ export async function refreshDexTrades(
   const candidates = tokens.filter((t) => needsDexTrade(legs, proofs, t, now));
   if (!candidates.length) return result;
   const keys = candidates.map((t) => "dex-trades:" + t.mint);
-  const saved =
-    await db`select id,data from rwabit.control where id=any(${db.array(keys)}::text[]) and at>now()-interval '10 minutes'`;
-  const records = new Map(saved.map((row) => [row.id, row.data]));
+  const records = await savedTrades(db, keys, now);
   const selected = new Map(legs.map((leg) => [leg.id, leg]));
   for (const [i, token] of candidates.entries()) {
     const key = keys[i];
@@ -150,21 +200,22 @@ export async function refreshDexTrades(
         new Date().toISOString(),
       );
       if (!matches || existing.next <= now) {
+        const entry = {
+          asset,
+          coin: token.id,
+          issuer: token.issuer,
+          body,
+          observed,
+          next: Date.now() + (trades.legs.length ? minute : 5 * minute),
+        };
+        const payload = JSON.stringify(entry);
         await db.begin(async (tx) => {
           await p.verifyLease(tx);
-          const entry = {
-            asset,
-            coin: token.id,
-            issuer: token.issuer,
-            body,
-            observed,
-            next: Date.now() + (trades.legs.length ? minute : 5 * minute),
-          };
-          const payload = JSON.stringify(entry);
-          if (Buffer.byteLength(payload) <= 128 * 1024)
+          if (Buffer.byteLength(payload) <= maxTradeBytes)
             await tx`insert into rwabit.control(id,data) values(${key},${payload}::text::jsonb)
               on conflict(id) do update set data=excluded.data,at=now()`;
         });
+        rememberTrade(db, key, entry, Date.now());
       }
       await savePoolHints(db, p, asset, token, trades.hints);
       result.hints += trades.hints.length;

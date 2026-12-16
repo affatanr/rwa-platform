@@ -1,3 +1,4 @@
+import { egressMode } from "../db/egress";
 import type { Sql } from "postgres";
 import type { Pair, Leg } from "../lib/model";
 import { currentDexLeg, currentRoute } from "../db/route-policy";
@@ -51,21 +52,24 @@ export async function rebalance(db: Sql, force = false) {
   if (!force) {
     const [cached] =
       await db`select data from rwabit.control where id='tier-plan' and at>now()-interval '15 seconds'`;
-    if (cached?.data?.version === 4 && cached.data.start === period.key)
+    if (
+      cached?.data?.version === 5 &&
+      cached.data.traffic === egressMode() &&
+      cached.data.start === period.key
+    )
       return cached.data as ReturnType<typeof forecast>;
   }
   return db.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(7340024)`;
     const minVolume = priorityMinimum();
-    const current =
-      await tx`select r.id,r.asset,r.spread from rwabit.eligible_route r
+    const current = await tx`select r.id,r.asset from rwabit.eligible_route r
       where ${currentRoute(tx as unknown as Sql)} and r.spread>=0.25 and data->'low'->>'venue'<>'ondo_global_markets' and data->'high'->>'venue'<>'ondo_global_markets'
       and (${minVolume}::numeric=0 or ((data->'low'->>'volume')::numeric>=${minVolume} and (data->'high'->>'volume')::numeric>=${minVolume}))
       order by floor(r.spread*20) desc,case (select data->>r.id from rwabit.control where id='route-priorities') when 'HOT' then 0 when 'WARM' then 1 else 2 end,r.spread desc,r.id limit 20`;
     // Temporarily reserve an incumbent's seat when the worker has unfinished
     // work. The reservation expires one effective interval after freshness,
     // bounded to fifteen minutes, and never admits a stale public comparison.
-    const held = await tx`select r.id,r.asset,r.spread,prior.value priority
+    const held = await tx`select r.id,r.asset,prior.value priority
       from rwabit.eligible_route r join rwabit.eligible_asset a on a.id=r.asset
       join rwabit.control c on c.id='route-priorities'
       cross join lateral jsonb_each_text(c.data) prior
@@ -117,13 +121,20 @@ export async function rebalance(db: Sql, force = false) {
         required.set(r.asset, routeTiers[r.id] === "HOT" ? 0 : 1);
     });
     await tx`insert into rwabit.control(id,data) values('route-priorities',${JSON.stringify(routeTiers)}::text::jsonb) on conflict(id) do update set at=now(),data=excluded.data where control.data is distinct from excluded.data`;
-    // Stocks with unchanged non-comparable coverage need counts and due times only.
-    // Keep their potentially large population inside PostgreSQL.
-    const settled = tx`(not (id=any(${tx.array([...required.keys()])}::text[])) and coalesce((schedule->>'assigned')::boolean,false) and coalesce((schedule->>'routes')::int,0)=0 and not coalesce((schedule->>'awaitingFreshPair')::boolean,false) and tier=case when (schedule->>'markets')::int>0 then 3 else 4 end)`;
+    // Count unchanged assignments in SQL, including comparable and priority
+    // stocks. Never transfer tickers, alias maps or batch evidence to rank.
+    const targets = JSON.stringify(Object.fromEntries(required));
+    const settled = tx`(coalesce((schedule->>'assigned')::boolean,false)
+      and tier=coalesce((${targets}::text::jsonb->>id)::int,
+        case when (schedule->>'routes')::int>0 or (schedule->>'awaitingFreshPair')::boolean then 2
+             when (schedule->>'markets')::int>0 then 3 else 4 end))`;
     const groups =
       await tx`select tier,count(*)::int as n from rwabit.eligible_asset where schedule?'markets' and ${settled} group by tier`;
-    const rows =
-      await tx`select id,name,symbol,tier,schedule from rwabit.eligible_asset where schedule?'markets' and not ${settled} order by id`;
+    const rows = await tx`select id,name,symbol,tier,jsonb_build_object(
+        'assigned',schedule->'assigned','routes',schedule->'routes','awaitingFreshPair',schedule->'awaitingFreshPair',
+        'markets',schedule->'markets','spread',schedule->'spread',
+        'priorMarkets',schedule->'priorMarkets','priorSpread',schedule->'priorSpread') schedule
+        from rwabit.eligible_asset where schedule?'markets' and not ${settled} order by id`;
     const membership = new Map(
         rows.map((r) => [
           r.id,
@@ -162,18 +173,20 @@ export async function rebalance(db: Sql, force = false) {
         (health?.data?.bytes !== undefined &&
           storageMode(Number(health.data.bytes)) === "compact"),
       ),
+      egressMode(),
     );
     // The UTC minute is fixed when the event is queued. A busy SQL socket can
     // finish the write in the following minute, changing control.at.
     const [sample] =
       await tx`select count(*)::int minutes,sum((data->>'successful')::int)::int successes,
       sum(coalesce((data->>'busyMs')::numeric,0)) processing_ms,
+      sum(coalesce((data->>'egressWaitMs')::numeric,0)) paced_ms,
       sum(coalesce((data->>'dexMs')::numeric,0)) dex_ms
       from rwabit.control where id like 'worker-minute:%'
       and at>=date_trunc('minute',now())-interval '10 minutes'
       and (right(id,16)||':00Z')::timestamptz>=date_trunc('minute',now())-interval '10 minutes'
       and (right(id,16)||':00Z')::timestamptz<date_trunc('minute',now())
-      and (data->>'busyMs')::numeric>0 and (right(id,16)||':00Z')::timestamptz>(select (data->>'startedAt')::timestamptz from rwabit.control where id='worker-runtime')`;
+      and ((data->>'busyMs')::numeric>0 or (data->>'egressWaitMs')::numeric>0) and (right(id,16)||':00Z')::timestamptz>(select (data->>'startedAt')::timestamptz from rwabit.control where id='worker-runtime')`;
     let plan = budgetPlan;
     if (
       sample.minutes >= 3 &&
@@ -185,13 +198,15 @@ export async function rebalance(db: Sql, force = false) {
       plan = fitCapacity(
         budgetPlan,
         // Busy wall time already includes concurrent DEX work and SQL contention.
-        (sample.successes * 60000 * 0.9) / Number(sample.processing_ms),
+        (sample.successes * 60000 * 0.9) /
+          (Number(sample.processing_ms) + Number(sample.paced_ms)),
         queue.discovering,
       );
     }
     for (const group of groups) {
       const seconds = plan.intervals[group.tier];
-      await tx`update rwabit.asset a set schedule=jsonb_set(a.schedule,'{interval}',to_jsonb(${seconds}::bigint)),due=least(a.due,now()+${seconds}::bigint*interval '1 second') where a.id in (select id from rwabit.eligible_asset where ${settled} and tier=${group.tier} and (schedule->>'interval')::bigint is distinct from ${seconds}::bigint)`;
+      await tx`update rwabit.asset a set schedule=a.schedule||jsonb_build_object('interval',${seconds}::bigint)
+        ||case when a.tier<=2 then jsonb_build_object('priorSpread',a.schedule->'spread','priorMarkets',coalesce(a.schedule->'markets','0')) else '{}'::jsonb end,due=least(a.due,now()+${seconds}::bigint*interval '1 second') where a.id in (select id from rwabit.eligible_asset where ${settled} and tier=${group.tier} and (schedule->>'interval')::bigint is distinct from ${seconds}::bigint)`;
     }
     const changes = [];
     const activities = [];
@@ -242,7 +257,7 @@ export async function rebalance(db: Sql, force = false) {
       await tx`insert into rwabit.tier_activity(asset,data) select d->>'asset',d->'data' from jsonb_array_elements(${JSON.stringify(activities)}::text::jsonb) d`;
     if (changes.length)
       await tx`update rwabit.asset a set tier=c.t,schedule=a.schedule||c.s,due=least(a.due,now()+c.i*interval '1 second') from jsonb_to_recordset(${JSON.stringify(changes)}::text::jsonb) c(id text,t int,i int,s jsonb) where a.id=c.id`;
-    await tx`insert into rwabit.control(id,data) values('tier-plan',${JSON.stringify({ capacityOverload: false, ...plan, version: 4, reservedRouteSeats: held.length, capacityEvidence: { minutes: sample.minutes, successes: sample.successes, scanProcessingMs: Number(sample.processing_ms), dexProcessingMs: Number(sample.dex_ms) }, start: new Date(period.start), end: new Date(period.end) })}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
+    await tx`insert into rwabit.control(id,data) values('tier-plan',${JSON.stringify({ capacityOverload: false, ...plan, version: 5, reservedRouteSeats: held.length, capacityEvidence: { minutes: sample.minutes, successes: sample.successes, scanProcessingMs: Number(sample.processing_ms), egressWaitMs: Number(sample.paced_ms), dexProcessingMs: Number(sample.dex_ms) }, start: new Date(period.start), end: new Date(period.end) })}::text::jsonb) on conflict(id) do update set data=excluded.data,at=now()`;
     return plan;
   });
 }

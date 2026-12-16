@@ -3,9 +3,209 @@ import { currentRoute, currentDexLeg } from "./route-policy";
 import { issuerFacility } from "../lib/venues";
 import { tiers } from "../worker/schedule";
 import { sql } from "./client";
+import { cacheTTL } from "./egress";
 import type { Leg, Pair, AssetRow, Summary, Token } from "../lib/model";
 import type { Row } from "postgres";
 import { alignHistory, type Sample } from "../lib/history";
+
+// Process-local, bounded single-flight reads. Cache raw observations, then
+// evaluate freshness when selecting comparisons. Failures are never retained.
+export class ReadCache {
+  private entries = new Map<
+    string,
+    { until: number; value: Promise<unknown>; bytes: number }
+  >();
+  private bytes = 0;
+  constructor(
+    private limit = 128,
+    private byteLimit = 8 * 1024 * 1024,
+  ) {}
+  private remove(key: string) {
+    this.bytes -= this.entries.get(key)?.bytes ?? 0;
+    this.entries.delete(key);
+  }
+  get<T>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
+    const now = Date.now(),
+      hit = this.entries.get(key);
+    if (hit && hit.until > now) return hit.value as Promise<T>;
+    for (const [k, entry] of this.entries)
+      if (entry.until <= now) this.remove(k);
+    while (this.entries.size >= this.limit)
+      this.remove(this.entries.keys().next().value!);
+    const entry = {
+      until: now + ttl,
+      bytes: 0,
+      value: Promise.resolve().then(load) as Promise<unknown>,
+    };
+    this.entries.set(key, entry);
+    entry.value = entry.value
+      .then((value) => {
+        if (this.entries.get(key) === entry) {
+          entry.bytes = Buffer.byteLength(
+            JSON.stringify(value, (_key, v) =>
+              v instanceof Map ? [...v] : v,
+            ) ?? "null",
+          );
+          this.bytes += entry.bytes;
+          while (this.bytes > this.byteLimit && this.entries.size)
+            this.remove(this.entries.keys().next().value!);
+        }
+        return value;
+      })
+      .catch((error) => {
+        if (this.entries.get(key) === entry) this.remove(key);
+        throw error;
+      });
+    return entry.value as Promise<T>;
+  }
+}
+
+export type DigestRow<T> = {
+  id: string;
+  digest: string | null;
+  data: T | null;
+};
+// Every refresh still evaluates the full eligibility query in PostgreSQL.
+// Return changed payloads and explicit removal markers; unchanged rows return
+// no data. Never serve a snapshot after a failed eligibility probe.
+export class DigestReadCache<T> {
+  private scopes = new Map<
+    string,
+    {
+      rows: Map<string, { digest: string; data: T; bytes: number }>;
+      bytes: number;
+      pending?: Promise<T[]>;
+    }
+  >();
+  private bytes = 0;
+  constructor(
+    private limit = 32,
+    private byteLimit = 8 * 1024 * 1024,
+  ) {}
+  private remove(scope: string) {
+    this.bytes -= this.scopes.get(scope)?.bytes ?? 0;
+    this.scopes.delete(scope);
+  }
+  read(
+    scope: string,
+    load: (known: Record<string, string>) => Promise<DigestRow<T>[]>,
+  ): Promise<T[]> {
+    let state = this.scopes.get(scope);
+    if (state?.pending) return state.pending;
+    if (!state) {
+      while (this.scopes.size >= this.limit)
+        this.remove(this.scopes.keys().next().value!);
+      state = { rows: new Map(), bytes: 0 };
+      this.scopes.set(scope, state);
+    }
+    const snapshot = state;
+    const known = Object.fromEntries(
+      [...snapshot.rows].map(([id, row]) => [id, row.digest]),
+    );
+    const pending = Promise.resolve()
+      .then(() => load(known))
+      .then((rows) => {
+        const next = new Map(snapshot.rows);
+        let bytes = snapshot.bytes;
+        for (const row of rows) {
+          const previous = next.get(row.id);
+          bytes -= previous?.bytes ?? 0;
+          if (row.digest === null) {
+            next.delete(row.id);
+            continue;
+          }
+          if (row.data === null) throw Error("Missing digest snapshot payload");
+          const value = {
+            digest: row.digest,
+            data: row.data,
+            bytes: Buffer.byteLength(JSON.stringify(row)),
+          };
+          next.set(row.id, value);
+          bytes += value.bytes;
+        }
+        if (this.scopes.get(scope) === snapshot) {
+          this.bytes += bytes - snapshot.bytes;
+          snapshot.rows = next;
+          snapshot.bytes = bytes;
+          while (this.bytes > this.byteLimit && this.scopes.size)
+            this.remove(this.scopes.keys().next().value!);
+        }
+        return [...next.values()].map((row) => row.data);
+      })
+      .finally(() => {
+        if (snapshot.pending === pending) snapshot.pending = undefined;
+      });
+    snapshot.pending = pending;
+    return pending;
+  }
+}
+
+// Append to a WITH query ending in source(id, ...). Includes every projected
+// field in the digest, so changes to verification, order and timers propagate.
+export function changedRows(known: Record<string, string>) {
+  const db = sql();
+  return db`, prior as (select ${JSON.stringify(known)}::text::jsonb hashes),
+    hashed as materialized (select id,to_jsonb(source) payload,
+      encode(sha256(convert_to(to_jsonb(source)::text,'UTF8')),'hex') digest from source)
+    select id,digest,payload data from hashed,prior where (hashes->>id) is distinct from digest
+    union all select removed.id,null::text,null::jsonb from prior,jsonb_object_keys(hashes) removed(id)
+    where not exists(select 1 from hashed where hashed.id=removed.id)`;
+}
+const routePages = new DigestReadCache<Row>(24, 4 * 1024 * 1024);
+const trendCache = new ReadCache(256, 4 * 1024 * 1024);
+export async function marketTrends(
+  keys: string[],
+  seconds = 300,
+  start?: number,
+): Promise<Sample[]> {
+  const ids = [...new Set(keys)].sort();
+  const missing: string[] = [];
+  // A shared promise per exact market also coalesces overlapping table pages,
+  // watchlists and issuer views. Buckets and lower bounds remain distinct.
+  const loads = new Map<string, () => void>();
+  const values = ids.map((id) =>
+    trendCache.get(
+      JSON.stringify([id, seconds, start ?? null]),
+      Math.min(60000, cacheTTL()),
+      () =>
+        new Promise<Sample[]>((resolve, reject) => {
+          missing.push(id);
+          loads.set(id, () => {
+            void batch.then((rows) => resolve(rows.get(id) ?? []), reject);
+          });
+        }),
+    ),
+  );
+  let batch: Promise<Map<string, Sample[]>>;
+  // ReadCache starts loaders in the next microtask, allowing one batch for all misses.
+  await Promise.resolve();
+  if (missing.length) {
+    batch = (async () => {
+      const db = sql();
+      return db`with buckets as (select market,at,price,floor(extract(epoch from at)/${seconds}::numeric) bucket
+      from rwabit.sample where market=any(${db.array(missing)}::text[])
+      and at between ${new Date(start ?? Date.now() - 3600000).toISOString()}::timestamptz and now())
+      , closes as (select distinct on(market,bucket) market,at,price from buckets order by market,bucket,at desc)
+      select market,json_agg(json_build_array(floor(extract(epoch from at)*1000)::bigint,price::text) order by at) points
+      from closes group by market`.then((rows) => {
+        const grouped = new Map<string, Sample[]>();
+        for (const r of rows) {
+          grouped.set(
+            r.market,
+            r.points.map(([time, price]: [number, string]) => ({
+              market: r.market,
+              time,
+              price,
+            })),
+          );
+        }
+        return grouped;
+      });
+    })();
+    for (const load of loads.values()) load();
+  }
+  return (await Promise.all(values)).flat();
+}
 const perPage = (p: URLSearchParams) =>
   [25, 50, 100].includes(Number(p.get("pageSize")))
     ? Number(p.get("pageSize"))
@@ -122,8 +322,16 @@ export async function opportunities(p: URLSearchParams) {
   };
   const sort = p.get("sort") || "spread";
   const where = filters.reduce((a, b) => db`${a} and ${b}`);
-  const rows =
-    await db`select r.*,count(*) over() as total from ${routesWithCoverage()} r where ${where} order by ${Object.hasOwn(by, sort) ? by[sort as keyof typeof by] : by.spread} ${p.get("dir") === "asc" ? db`asc` : db`desc`} nulls last,id limit ${pageSize} offset ${offset}`;
+  const order = db`${Object.hasOwn(by, sort) ? by[sort as keyof typeof by] : by.spread} ${p.get("dir") === "asc" ? db`asc` : db`desc`} nulls last,id`;
+  const rows = await routePages.read(
+    p.toString(),
+    async (known) => db<DigestRow<Row>[]>`with source as (
+    select r.id,r.data,r.route_tier,r.asset_tier,r.next_due,r.asset_partial,r.since,r.seen,r.closed,
+      count(*) over() as total,row_number() over(order by ${order}) position
+    from ${routesWithCoverage()} r where ${where} order by position limit ${pageSize} offset ${offset}
+  ) ${changedRows(known)}`,
+  );
+  rows.sort((a, b) => a.position - b.position);
   const total = Number(
     rows[0]?.total ||
       (offset
@@ -134,15 +342,13 @@ export async function opportunities(p: URLSearchParams) {
   );
   const items = rows.map(routeRow);
   const keys = [...new Set(items.flatMap((p) => [p.low.id, p.high.id]))];
-  const trendRows = keys.length
-    ? await db`select distinct on (market,floor(extract(epoch from at)/300)) market,at,price from rwabit.sample where market=any(${db.array(keys)}::text[]) and at>now()-interval '1 hour' order by market,floor(extract(epoch from at)/300),at desc`
-    : [];
+  const trendRows = await marketTrends(keys);
   const byMarket = new Map<string, Sample[]>();
   for (const s of trendRows) {
     const bucket = byMarket.get(s.market) || [];
     bucket.push({
       market: s.market,
-      time: new Date(s.at).getTime(),
+      time: s.time,
       price: s.price,
     });
     byMarket.set(s.market, bucket);
@@ -163,9 +369,10 @@ export async function opportunities(p: URLSearchParams) {
 }
 export async function route(id: string) {
   const [r] =
-    await sql()`select * from ${routesWithCoverage()} r where id=${id}`;
+    await sql()`select r.data,r.route_tier,r.asset_tier,r.next_due,r.asset_partial,r.since,r.seen,r.closed from ${routesWithCoverage()} r where id=${id}`;
   return r ? routeRow(r) : null;
 }
+const catalogPages = new DigestReadCache<Row>(24, 4 * 1024 * 1024);
 export async function catalogPage(p: URLSearchParams) {
   const db = sql(),
     { page, pageSize, offset } = pagination(p);
@@ -184,16 +391,30 @@ export async function catalogPage(p: URLSearchParams) {
   const priority = tiers.findIndex((t) => t === p.get("priority"));
   const extra = db`${priority < 0 ? db`` : db`and a.tier=${priority} and a.schedule->>'assigned'='true'`} ${p.get("issuer") ? db`and exists(select 1 from jsonb_array_elements(a.tokens)t where t->>'issuer'=${p.get("issuer")!})` : db``}`;
   const sort = p.get("sort") || "cap";
-  const rows =
-    await db`select a.*,count(*) over() as total,(select count(distinct venue)::int from ${independentMarkets()} m where m.asset=a.id) as venues,(select max(spread) from ${independentRoutes()} r where asset=a.id and mode='exchange' and ${fresh()}) as spread from rwabit.eligible_asset a where tokens!='[]' and (a.name ilike ${search} or a.symbol ilike ${search}) ${ids} ${extra} order by ${Object.hasOwn(by, sort) ? by[sort as keyof typeof by] : by.cap} ${p.get("dir") === "asc" ? db`asc` : db`desc`} nulls last,a.id limit ${pageSize} offset ${offset}`;
+  const order = db`${Object.hasOwn(by, sort) ? by[sort as keyof typeof by] : by.cap} ${p.get("dir") === "asc" ? db`asc` : db`desc`} nulls last,a.id`;
+  const rows = await catalogPages.read(
+    p.toString(),
+    async (known) => db<DigestRow<Row>[]>`with ranked as (
+    select a.id,a.name,a.symbol,a.data,a.tokens,a.scanned,a.partial,a.tier,a.due,a.schedule->'assigned' as assigned,
+      a.schedule->>'claimedDue' as claimed_due,count(*) over() as total,
+      (select max(spread) from ${independentRoutes()} r where asset=a.id and mode='exchange' and ${fresh()}) as spread
+    from rwabit.eligible_asset a where tokens!='[]' and (a.name ilike ${search} or a.symbol ilike ${search}) ${ids} ${extra}
+  ), page as (
+    select a.*,row_number() over(order by ${order}) position from ranked a order by position limit ${pageSize} offset ${offset}
+  ), source as (
+    select a.id,a.data,a.tokens,a.scanned,a.partial,a.tier,a.due,a.assigned,a.claimed_due,a.total,a.spread::text,a.position,
+    (select count(distinct venue)::int from ${independentMarkets()} m where m.asset=a.id) as venues from page a
+  ) ${changedRows(known)}`,
+  );
+  rows.sort((a, b) => a.position - b.position);
   return {
     items: rows.map(
       (r) =>
         ({
           ...r.data,
           tokens: r.tokens,
-          assetTier: r.schedule?.assigned ? tiers[r.tier] : null,
-          nextDueAt: r.schedule?.claimedDue ?? (r.due ? iso(r.due) : null),
+          assetTier: r.assigned ? tiers[r.tier] : null,
+          nextDueAt: r.claimed_due ?? (r.due ? iso(r.due) : null),
           scanned: r.scanned,
           partial: r.partial,
           venues: r.venues,

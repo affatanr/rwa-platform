@@ -130,13 +130,17 @@ export class Provider {
       if (this.blocked) throw Error("Provider unavailable");
       if (this.attempts >= this.maxAttempts)
         throw Error("Bounded verification request limit");
+      if (Date.now() >= period.end)
+        throw Error("Confirm provider billing period");
+      const since = Date.now() - 60000;
       const [pressure] =
         await tx`select pg_database_size(current_database()) as bytes,current_setting('transaction_read_only') as ro,
           exists(select from rwabit.quota where period<>${month} and period_end>now()) as overlap,
           (${this.leaderPid ?? null}::int is null or exists(select from pg_locks where locktype='advisory' and classid=0 and objid=7340023 and objsubid=1 and granted and pid=${this.leaderPid ?? null}::int and database=(select oid from pg_database where datname=current_database()))) as owned,
           (select data from rwabit.control where id='backoff') backoff,
-          (select data from rwabit.control where id='request-window') recent,
-          (select data from rwabit.control where id='tier-plan') plan,
+          (select count(*)::int from rwabit.control c cross join lateral jsonb_array_elements_text(c.data) t(ms)
+            where c.id='request-window' and t.ms::bigint>${since}) recent,
+          (select jsonb_build_object('start',data->'start','regularForecast',data->'regularForecast') from rwabit.control where id='tier-plan') plan,
           (select to_jsonb(q) from rwabit.quota q where period=${month} for update) quota`;
       if (!pressure.owned) {
         this.blocked = true;
@@ -147,7 +151,12 @@ export class Provider {
       if (pressure.overlap) throw Error("Overlapping billing period");
       let q = pressure.quota;
       if (!q) {
-        const baseline = process.env.COINGECKO_PERIOD_OPENING_USED;
+        // Only a reserved /key request may open an automatic period.
+        // An unchecked row authorizes zero market requests.
+        if (!bootstrap) throw Error("Quota unavailable or reserved");
+        const baseline = period.automatic
+          ? "0"
+          : process.env.COINGECKO_PERIOD_OPENING_USED;
         if (
           !baseline ||
           !/^\d+$/.test(baseline) ||
@@ -180,16 +189,8 @@ export class Provider {
         Date.now() - new Date(q.checked).getTime() < 30000
       )
         throw Error("Quota reconciliation cooling down");
-      const window = { data: pressure.recent };
-      const windowData =
-        typeof window?.data === "string"
-          ? JSON.parse(window.data)
-          : window?.data;
-      const recent = ((windowData as number[]) || []).filter(
-        (t) => Date.now() - t < 60000,
-      );
       if (
-        recent.length >=
+        pressure.recent >=
         (q.checked
           ? workingRate(
               Number(q.rate),
@@ -231,19 +232,22 @@ export class Provider {
           await tx`update rwabit.control set data=to_jsonb((data::text)::int+1),at=now() where id='initial-discovery' and (data::text)::int<${limit} returning id`;
         if (!sm) throw Error("Initial discovery limit");
       }
-      recent.push(Date.now());
+      const reserved = Date.now();
       const regular =
         (endpoint === "rwaTickers" || endpoint === "exchangeBatch") &&
         /[?&]page=1(?:&|$)/.test(path);
       const [reservation] = await tx`with saved as (
         insert into rwabit.control(id,data) values
-          ('request-window',${JSON.stringify(recent)}::text::jsonb),
+          ('request-window',jsonb_build_array(${reserved}::bigint)),
           (${"endpoints:" + month},jsonb_build_object(${endpoint}::text,1))
-        on conflict(id) do update set data=case when excluded.id='request-window' then excluded.data
+        on conflict(id) do update set data=case when excluded.id='request-window' then
+          coalesce((select jsonb_agg(ms::bigint) from jsonb_array_elements_text(control.data) t(ms) where ms::bigint>${since}),'[]'::jsonb)||excluded.data
           else jsonb_set(control.data,array[${endpoint}]::text[],to_jsonb(coalesce((control.data->>${endpoint})::int,0)+1)) end,at=now()
       ) update rwabit.quota set service=service+${regular ? 0 : 1},used=used+1,attempts=attempts+1 where period=${month} returning attempts`;
       return { attempt: Number(reservation.attempts), regular };
     });
+    if (Date.now() >= period.end)
+      throw Error("Confirm provider billing period");
     this.attempts++;
     const local = this.local.getStore();
     if (local) local.attempts++;
@@ -302,7 +306,12 @@ export class Provider {
             .optional(),
         })
         .parse(body);
-      if (q.current_remaining_monthly_calls > q.monthly_call_credit)
+      if (
+        q.current_remaining_monthly_calls > q.monthly_call_credit ||
+        (q.current_total_monthly_calls !== undefined &&
+          q.current_total_monthly_calls + q.current_remaining_monthly_calls <
+            q.monthly_call_credit)
+      )
         throw Error("Untrusted provider quota");
       const multiLimit = /^(analyst|pro|enterprise)( plan)?$/i.test(
         q.plan?.trim() ?? "",
@@ -310,7 +319,7 @@ export class Provider {
         ? 50
         : 1;
       await this
-        .db`insert into rwabit.control(id,data) values('pool-batch-entitlement',jsonb_build_object('limit',${multiLimit}::int,'period',${month}::text)) on conflict(id) do update set data=excluded.data,at=now()`;
+        .db`insert into rwabit.control(id,data) values('pool-batch-entitlement',jsonb_build_object('limit',${multiLimit}::int,'period',${month}::text,'reportedRemaining',${q.current_remaining_monthly_calls}::bigint,'reportedLimit',${q.monthly_call_credit}::bigint)) on conflict(id) do update set data=excluded.data,at=now()`;
       await this
         .db`update rwabit.quota set ceiling=${Math.min(q.monthly_call_credit, int("COINGECKO_EXPECTED_MONTHLY_LIMIT", 500000, 100000000))},used=greatest(used,${Math.max(q.current_total_monthly_calls ?? 0, q.monthly_call_credit - q.current_remaining_monthly_calls)}+greatest(0,attempts-${reservedAt.attempt})),rate=${Math.min(q.rate_limit_request_per_minute, q.api_key_rate_limit_request_per_minute || q.rate_limit_request_per_minute)},checked=now() where period=${month}`;
     }

@@ -1,6 +1,25 @@
 import { createHash } from "node:crypto";
 export const tiers = ["HOT", "WARM", "COLD", "ULTRA COLD", "DORMANT"] as const;
-export const targets = [60, 120, 0, 21600, 1209600] as const;
+// Minimum seconds between successful scans. A billing surplus is not
+// a reason to poll low-ranked assets at priority rates.
+export const targets = [120, 180, 360, 21600, 1209600] as const;
+type TrafficMode = ReturnType<typeof import("../db/egress").egressMode>;
+export function cadence(mode: TrafficMode) {
+  switch (mode) {
+    case "protective":
+      return [150, 240, 420, 43200, targets[4]];
+    case "reduced":
+      return [120, 210, 405, 32400, targets[4]];
+    default:
+      return [...targets];
+  }
+}
+// Slower work must not expand a priority observation beyond five minutes.
+// Limit a COLD observation to 7m20s, even during a capacity shortfall.
+// Trade age, leg skew, proof and listing expiry remain independent guards.
+export function evidenceCadence(tier: number, seconds: number) {
+  return Math.min(seconds, tier <= 1 ? 150 : tier === 2 ? 220 : targets[3]);
+}
 export const periodCap = (limit: number) =>
   Math.max(0, Math.min(450000, limit - 50000));
 // Stable sub-interval phases separate near-simultaneous completions. A late
@@ -18,8 +37,32 @@ export function recurringDeadline(
   return target + ((phase - (target % window) + window) % window);
 }
 export function billingPeriod(now = Date.now()) {
-  const start = Date.parse(process.env.COINGECKO_PERIOD_START || ""),
-    end = Date.parse(process.env.COINGECKO_PERIOD_END || "");
+  const from = process.env.COINGECKO_PERIOD_START,
+    to = process.env.COINGECKO_PERIOD_END;
+  const start = Date.parse(from || ""),
+    end = Date.parse(to || "");
+  const month = (at: number, offset = 0) => {
+    const d = new Date(at);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + offset, 1);
+  };
+  // Monthly credits replenish on the first, independently of the invoice.
+  // An expired, previously confirmed full UTC month can roll forward. Never
+  // extrapolate temporary, malformed, future or custom windows.
+  if (
+    (!from && !to) ||
+    (start === month(start) &&
+      end === month(start, 1) &&
+      now >= start &&
+      (now >= end || !process.env.COINGECKO_PERIOD_OPENING_USED))
+  ) {
+    const current = month(now);
+    return {
+      start: current,
+      end: month(now, 1),
+      key: new Date(current).toISOString(),
+      automatic: true,
+    };
+  }
   if (!(
     start <= now &&
     now < end &&
@@ -27,7 +70,7 @@ export function billingPeriod(now = Date.now()) {
     end - start >= 86400000
   ))
     throw Error("Confirm provider billing period");
-  return { start, end, key: new Date(start).toISOString() };
+  return { start, end, key: new Date(start).toISOString(), automatic: false };
 }
 export function priorityMinimum() {
   const n = Number(process.env.RWABIT_PRIORITY_MIN_VOLUME_USD || 0);
@@ -92,7 +135,9 @@ export function forecast(
   now: number,
   serviceUsed: number,
   pressure = false,
+  traffic: TrafficMode = "normal",
 ) {
+  const floors = cadence(traffic);
   const seconds = (end - now) / 1000,
     length = (end - start) / 1000;
   if (
@@ -121,6 +166,8 @@ export function forecast(
   );
   const allocation = Math.max(0, Math.floor((remaining - overhead) * 0.97));
   const demand = counts.map((n, i) => n * costs[i] * seconds);
+  // Fit the normal workload first. An egress slowdown must never release
+  // its savings into faster scans in another tier.
   const fixedBackgroundForecast =
     demand[3] / targets[3] + demand[4] / targets[4];
   const priorityForecast = demand[0] / targets[0] + demand[1] / targets[1];
@@ -128,7 +175,7 @@ export function forecast(
     fixedBackgroundForecast + priorityForecast,
   );
   const overloadReasons: string[] = [];
-  // Six-hour and fourteen-day work retain their target cadence. A physically
+  // Budget the slower tiers at their selected cadence. A physically
   // unfundable fixed workload requires admission control at the cycle gate.
   const regular = fixedBackgroundForecast >= allocation ? 0 : allocation;
   if (!allocation) overloadReasons.push("Regular allocation exhausted");
@@ -137,9 +184,12 @@ export function forecast(
       "Fixed background targets exceed remaining regular allocation",
     );
   const priorityBudget = Math.max(0, regular - fixedBackgroundForecast);
+  // Preserve a share for comparable COLD markets at full seat occupancy.
+  // Do not reserve more than this cohort actually needs.
+  const coldBudget = Math.min(priorityBudget * 0.4, demand[2] / targets[2]);
   const priorityFactor = Math.max(
     1,
-    priorityForecast / Math.max(1, priorityBudget * (counts[2] ? 0.95 : 1)),
+    priorityForecast / Math.max(1, priorityBudget - coldBudget),
     pressure ? 2 : 1,
   );
   if (priorityFactor > 1)
@@ -152,15 +202,15 @@ export function forecast(
     0,
     priorityBudget - priorityForecast / priorityFactor,
   );
-  // Ticker snapshots update about once per minute. Faster COLD polling cannot
-  // yield additional provider observations even with spare batch capacity.
-  const cold = Math.ceil(Math.max(60, demand[2] / Math.max(1, availableCold)));
+  const cold = Math.ceil(
+    Math.max(floors[2], demand[2] / Math.max(1, availableCold)),
+  );
   const intervals = [
-    Math.ceil(targets[0] * priorityFactor),
-    Math.ceil(targets[1] * priorityFactor),
+    Math.max(floors[0], Math.ceil(targets[0] * priorityFactor)),
+    Math.max(floors[1], Math.ceil(targets[1] * priorityFactor)),
     cold,
-    targets[3],
-    targets[4],
+    floors[3],
+    floors[4],
   ];
   const regularForecast = regular
     ? Math.ceil(demand.reduce((sum, n, i) => sum + n / intervals[i], 0))
@@ -168,7 +218,8 @@ export function forecast(
   return {
     counts,
     costs,
-    targets: [...targets],
+    targets: floors,
+    traffic,
     intervals,
     coldSeconds: counts[2] && regular ? cold : null,
     seconds,
@@ -179,7 +230,9 @@ export function forecast(
     regular,
     regularForecast,
     targetRegularForecast,
-    fixedBackgroundForecast: Math.ceil(fixedBackgroundForecast),
+    fixedBackgroundForecast: Math.ceil(
+      demand[3] / floors[3] + demand[4] / floors[4],
+    ),
     forecastTotal: used + regularForecast + overhead,
     overloadReasons,
     reason: overloadReasons.join("; ") || "Within allocation",
@@ -205,12 +258,16 @@ export function fitCapacity(
   );
   const capacity = jobsPerMinute - serviceSlot;
   const fixed =
-    (plan.counts[3] * 60) / targets[3] + (plan.counts[4] * 60) / targets[4];
+    (plan.counts[3] * 60) / plan.intervals[3] +
+    (plan.counts[4] * 60) / plan.intervals[4];
   const priority =
     (plan.counts[0] * 60) / plan.intervals[0] +
     (plan.counts[1] * 60) / plan.intervals[1];
   const available = Math.max(0, capacity - fixed);
-  const coldShare = plan.counts[2] ? Math.min(0.25, available * 0.05) : 0;
+  const coldShare = Math.min(
+    (plan.counts[2] * 60) / plan.intervals[2],
+    available * 0.4,
+  );
   const priorityFactor = Math.max(
     1,
     priority / Math.max(0.001, available - coldShare),
@@ -226,8 +283,8 @@ export function fitCapacity(
     Math.ceil(plan.intervals[0] * priorityFactor),
     Math.ceil(plan.intervals[1] * priorityFactor),
     cold,
-    targets[3],
-    targets[4],
+    plan.intervals[3],
+    plan.intervals[4],
   ];
   const regularForecast = Math.ceil(
     plan.counts.reduce(

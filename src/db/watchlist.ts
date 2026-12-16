@@ -1,5 +1,10 @@
 import { sql } from "./client";
-import { independentMarkets, independentRoutes, fresh } from "./reads";
+import {
+  independentMarkets,
+  independentRoutes,
+  fresh,
+  marketTrends,
+} from "./reads";
 import { alignHistory, type Sample } from "../lib/history";
 import { usable } from "../lib/domain";
 import type { Pair, Leg } from "../lib/model";
@@ -61,15 +66,13 @@ export async function watchlist(p: URLSearchParams) {
   ];
   const end = Math.floor(now / step) * step,
     start = end - 29 * step;
-  const samples = markets.length
-    ? await db`select distinct on(market,floor(extract(epoch from at)/120)) market,at,price from rwabit.sample where market=any(${db.array(markets)}::text[]) and at between ${new Date(start).toISOString()}::timestamptz and now() order by market,floor(extract(epoch from at)/120),at desc`
-    : [];
+  const samples = await marketTrends(markets, 120, start);
   const byMarket = new Map<string, Sample[]>();
   for (const s of samples) {
     const arr = byMarket.get(s.market) ?? [];
     arr.push({
       market: s.market,
-      time: new Date(s.at).getTime(),
+      time: s.time,
       price: s.price,
     });
     byMarket.set(s.market, arr);

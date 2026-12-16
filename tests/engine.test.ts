@@ -3,7 +3,12 @@ import { describe, it, expect } from "vitest";
 import { pairs, usable } from "../src/lib/domain";
 import { alignHistory } from "../src/lib/history";
 import { best } from "../src/lib/portfolio";
-import { forecast, fitCapacity, targets } from "../src/worker/schedule";
+import {
+  forecast,
+  fitCapacity,
+  targets,
+  evidenceCadence,
+} from "../src/worker/schedule";
 import { allowed } from "../src/worker/budget";
 import { storageMode } from "../src/db/maintenance";
 import { legsOf, tokensOf } from "../src/worker/normalize";
@@ -224,7 +229,7 @@ it("reserves fixed tier cadences before spending the remaining budget on COLD", 
   const run = (counts: number[], costs: number[], pressure = false) =>
     forecast(counts, costs, 0, 500000, 0, 30 * 86400000, 0, 0, pressure);
   const target = run([1, 1, 100, 200, 500], [1, 1, 1, 1, 1]);
-  expect(target.intervals.slice(0, 2)).toEqual([60, 120]);
+  expect(target.intervals.slice(0, 2)).toEqual([120, 180]);
   expect(target.intervals.slice(3)).toEqual(targets.slice(3));
   expect(target.overloadReasons).toEqual([]);
   const expensive = run([1, 1, 100, 200, 500], [1, 1, 3, 1, 1]);
@@ -236,7 +241,7 @@ it("reserves fixed tier cadences before spending the remaining budget on COLD", 
     run([1, 1, 100, 200, 500], [1, 1, 1, 1, 1], true),
   ]) {
     expect(overloaded.intervals.slice(3)).toEqual(targets.slice(3));
-    expect(overloaded.intervals[0]).toBeGreaterThan(60);
+    expect(overloaded.intervals[0]).toBeGreaterThan(120);
     expect(overloaded.overloadReasons.length).toBeGreaterThan(0);
     expect(overloaded.forecastTotal).toBeLessThanOrEqual(450000);
   }
@@ -299,4 +304,27 @@ it("fits measured backfill processing share once while retaining fixed backgroun
   );
   expect(demand).toBeLessThanOrEqual(5);
   expect(demand).toBeGreaterThan(4);
+});
+
+it("paces verified tier populations under egress pressure without spending the savings on other tiers", () => {
+  const counts = [2, 5, 38, 85, 548];
+  const costs = [1, 1, 1.0888111888111889, 1, 1];
+  const run = (mode: Parameters<typeof forecast>[9]) =>
+    forecast(counts, costs, 0, 500000, 0, 31 * 86400000, 0, 0, false, mode);
+  const normal = run("normal"),
+    reduced = run("reduced"),
+    protective = run("protective");
+  expect(normal.intervals).toEqual([120, 180, 401, 21600, 1209600]);
+  expect(reduced.intervals).toEqual([120, 210, 405, 32400, 1209600]);
+  expect(protective.intervals).toEqual([150, 240, 420, 43200, 1209600]);
+  expect(protective.regularForecast).toBeLessThan(reduced.regularForecast);
+  expect(reduced.regularForecast).toBeLessThan(normal.regularForecast);
+  expect(normal.forecastTotal).toBeLessThanOrEqual(450000);
+  expect(fitCapacity(protective, 3, false).intervals.slice(3)).toEqual([
+    43200, 1209600,
+  ]);
+  expect(evidenceCadence(0, 150)).toBe(150);
+  expect(evidenceCadence(1, 240)).toBe(150);
+  expect(evidenceCadence(2, 1500)).toBe(220);
+  expect(evidenceCadence(2, 120)).toBe(120);
 });

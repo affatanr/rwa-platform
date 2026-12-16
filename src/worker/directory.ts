@@ -58,15 +58,26 @@ export function parseDirectory(text: string, other: boolean, now: number) {
   return { asOf, equities };
 }
 let nextCheck = 0;
+let previous:
+  | { db: Sql; digest: string; directory: ReturnType<typeof activeDirectory> }
+  | undefined;
 export async function refreshDirectory(
   db: Sql,
   send = fetch,
   now = Date.now(),
 ) {
   if (nextCheck > now) return;
+  const prior = previous?.db === db ? previous : undefined;
   const [saved] =
-    await db`select data from rwabit.control where id='listing-directory'`;
-  if (saved?.data) activateDirectory(saved.data);
+    await db`with latest as materialized (select data,encode(sha256(convert_to(data::text,'UTF8')),'hex') digest from rwabit.control where id='listing-directory')
+    select digest,case when digest=${prior?.digest ?? null} then null else data end data from latest`;
+  if (saved) {
+    const directory = saved.data ?? prior?.directory;
+    if (directory) {
+      previous = { db, digest: saved.digest, directory };
+      activateDirectory(directory);
+    }
+  }
   const [state] =
     await db`select data from rwabit.control where id='listing-refresh'`;
   const current = activeDirectory();

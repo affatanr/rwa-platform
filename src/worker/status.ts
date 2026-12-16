@@ -1,10 +1,11 @@
+import { egressStatus } from "../db/egress";
 import { displayApproved } from "../lib/tradfi";
 import type { Sql } from "postgres";
 import { coverageCounters } from "./normalize";
 import { discovery } from "./queue";
 import { workingRate } from "./budget";
 import { currentRoute, currentDexLeg } from "../db/route-policy";
-import { targets, tiers } from "./schedule";
+import { targets, tiers, periodCap } from "./schedule";
 
 type Bucket = { at: Date; data: Record<string, number> };
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -100,7 +101,7 @@ export async function workerStatus(db: Sql) {
     range = 15;
   const state = await discovery(db);
   const control =
-    await db`select id,at,data from rwabit.control where id in ('stock-job','stock-history','stock-sampled','tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed','dex-category-v1','issuer-directory-v1','catalog-refresh-retry')`;
+    await db`select id,at,case when id='issuer-directory-v1' then null else data end data from rwabit.control where id in ('stock-job','stock-history','stock-sampled','tier-plan','initial-market-discovery-completed','backoff','request-window','storage-policy','maintenance','dex-last-batch','cex-last-batch','listing-refresh','route-priorities','dex-backfill-completed','dex-category-v1','issuer-directory-v1','catalog-refresh-retry')`;
   const entry = (id: string) => control.find((r) => r.id === id);
   const plan = entry("tier-plan")?.data;
   const queue =
@@ -130,13 +131,15 @@ export async function workerStatus(db: Sql) {
   const [active] =
     await db`select count(*)::int successes,min(at) first,max(at) last from rwabit.scan where not partial and at>(select max(at) from rwabit.scan)-interval '15 minutes'`;
   const [q] =
-    await db`select period,rate,used,ceiling,attempts,service,attempts-service regular_attempts,used-attempts reconciled_or_opening,checked from rwabit.quota order by period desc limit 1`;
+    await db`select period,period_end,rate,used,ceiling,attempts,service,
+        (select (data->>'reportedRemaining')::bigint from rwabit.control where id='pool-batch-entitlement' and data->>'period'=q.period) reported_remaining,
+        attempts-service regular_attempts,used-attempts reconciled_or_opening,checked from rwabit.quota q order by period desc limit 1`;
   const [leader] =
     await db`select exists(select 1 from pg_locks where locktype='advisory' and classid=0 and objid=7340023 and objsubid=1 and granted and database=(select oid from pg_database where datname=current_database())) active`;
   const activity =
     await db`select asset,at,data from rwabit.tier_activity order by id desc limit 25`;
   const accounting =
-    await db`select id,data,at from rwabit.control where id='initial-discovery' or id=concat('egress:',to_char(now(),'YYYY-MM'))`;
+    await db`select id,data,at from rwabit.control where id='initial-discovery'`;
   const relations =
     await db`select relname as relation,pg_total_relation_size(oid)::bigint as bytes from pg_class where relnamespace='rwabit'::regnamespace and relkind='r' order by bytes desc limit 16`;
   const recentMetrics = measurements(recent),
@@ -369,7 +372,7 @@ export async function workerStatus(db: Sql) {
         due: 0,
         overdue_by_full_interval: 0,
         ...queue.find((r) => r.tier === t),
-        targetIntervalSeconds: targets[t] || null,
+        targetIntervalSeconds: (plan?.targets?.[t] ?? targets[t]) || null,
         effectiveIntervalSeconds: plan?.intervals?.[t] ?? null,
       })),
     },
@@ -422,7 +425,7 @@ export async function workerStatus(db: Sql) {
       recurring: recentMetrics.delaysByLane.recurring,
       targetAndEffectiveIntervals: [-1, 0, 1, 2, 3, 4].map((t) => ({
         tier: tiers[t] ?? "Unassigned / no eligible product",
-        targetSeconds: targets[t] || null,
+        targetSeconds: (plan?.targets?.[t] ?? targets[t]) || null,
         effectiveSeconds: plan?.intervals?.[t] ?? null,
       })),
       overload: overload.length || sufficient !== null ? overload : null,
@@ -437,6 +440,15 @@ export async function workerStatus(db: Sql) {
     credits: q
       ? {
           ...q,
+          lastReportedRemaining:
+            q.reported_remaining == null ? null : Number(q.reported_remaining),
+          ceilingRemaining: Math.max(0, periodCap(q.ceiling) - q.used),
+          providerRemainingEstimate: Math.max(0, q.ceiling - q.used),
+          reconciledWithinHour: Boolean(
+            q.checked &&
+            now - new Date(q.checked).getTime() < 3600000 &&
+            now < new Date(q.period_end).getTime(),
+          ),
           serviceAccounted: q.service - (unbilled?.data.service ?? 0),
           regularAccounted: q.regular_attempts - (unbilled?.data.regular ?? 0),
           confirmedUnbilled: unbilled?.data ?? {},
@@ -446,6 +458,7 @@ export async function workerStatus(db: Sql) {
     plan,
     activity,
     accounting,
+    egress: await egressStatus(db),
     relations,
     storage: entry("storage-policy")?.data,
     coolingUntil: entry("backoff")?.data ?? null,

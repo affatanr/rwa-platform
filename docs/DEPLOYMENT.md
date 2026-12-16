@@ -1,5 +1,7 @@
 # Production deployment on one VM
 
+**Northflank · 16 December 2026** — Keep the worker paused. Follow the [Northflank egress release gates](EGRESS.md#northflank-rollout-gates) before any approved rollout. Deployment and live ingestion require separate approval. The following VM instructions describe the alternative self-hosted setup.
+
 ## Release gate · 14 December 2026
 
 **Continuous production ingestion still requires separate approval.** The project owner confirmed Alpaca permission for public display in RWAbit. Keep the existing TradFi gates and restrict use to the authorized scope. The private verification produced simultaneous Exchange, Cross-Issuer and TradFi results (110 / 16 / 141 at 16:26:36 UTC). The single authorized run ended normally, released its lock and left zero claimed assets. It used 133 CoinGecko credits and 74 Alpaca worker calls. Its approval is exhausted.
@@ -92,7 +94,7 @@ sudo chmod 0600 /etc/rwabit/{web,worker}.env
 sudoedit /etc/rwabit/web.env /etc/rwabit/worker.env
 ```
 
-systemd reads these files before dropping privileges. Use one literal `NAME=value` per line, with no shell expansions. Both files need the verified project reference, appropriate database connection and TradFi flags. Only the worker gets provider keys, the billing window and retention settings. Only web needs Solana RPC and proxy settings. Keep migration credentials out of both files. Use separate roles. Web reads the verified views and their underlying tables and needs restricted access to record its egress counters in `rwabit.control`. Worker needs operational writes to the private schema. Never grant either role schema ownership or privileges to public Supabase clients. Check the dedicated project in the [Supabase dashboard](https://supabase.com/dashboard).
+systemd reads these files before dropping privileges. Use one literal `NAME=value` per line, with no shell expansions. Both files need the verified project reference, appropriate database connection and TradFi flags. Only the worker gets provider keys, quota limits and retention settings. Only web needs Solana RPC and proxy settings. Keep migration credentials out of both files. Use separate roles. Web reads the verified views and their underlying tables and needs restricted access to record its egress counters in `rwabit.control`. Worker needs operational writes to the private schema. Never grant either role schema ownership or privileges to public Supabase clients. Check the dedicated project in the [Supabase dashboard](https://supabase.com/dashboard).
 
 Use the following settings.
 
@@ -105,7 +107,7 @@ Use the following settings.
 | `DATABASE_CA_FILE` | Set `/etc/rwabit-ca/supabase.crt` for both services. Git ignores the local `certs/` directory. |
 | `SOLANA_RPC_URL` | A permitted RPC endpoint, if replacing the public default; its provider may impose its own quotas. |
 | `INGEST_ENABLED` | Keep `false`. This guide does not authorize upstream ingestion. |
-| `COINGECKO_PRO_API_KEY` and budget/window variables | Worker/server only. Populate only from the approved account and verified current billing window, remaining quota, rate limit, and expiry. Do not guess account values. With ingestion disabled, the worker must not make market-data calls. |
+| `COINGECKO_PRO_API_KEY` and budget settings | Worker/server only. Populate only from the approved account and verified remaining quota, rate limit and expiry. Do not guess account values. With ingestion disabled, the worker must not make market-data calls. |
 | `TRUST_PROXY` | Default to `false`. Set `true` on web only after verifying the loopback binding and Caddy header replacement below. Otherwise all callers share a local rate bucket. |
 | `TRADFI_ENABLED`, `TRADFI_DISPLAY_APPROVED`, `TRADFI_REDISTRIBUTION_CONFIRMED` | Set all three to `true` in both services for the approved RWAbit display after checking the [existing derived data and retention scope](MARKET-DATA.md#tradfi-v04). Disable all three if the intended use falls outside the grant. |
 | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Worker only. Use the authorized [Alpaca paper account](https://app.alpaca.markets/signup) for the matching calendar and instruments. |
@@ -254,7 +256,7 @@ The Next.js listener binds only to loopback; only Caddy is public. Next.js recom
 
 Keep the site private for a TradFi test. Stop public web access before enabling any private-only flags. Use an SSH tunnel to a loopback-only app and keep public Caddy routes disabled throughout private testing. The web service never needs Alpaca or CoinGecko keys. Public releases without rights must set all three TradFi flags to false on both services and omit Alpaca credentials. Local flags cannot establish permission.
 
-1. Complete both identity checks, validate the CA, and verify migration hashes, provider access expiry, directory freshness, disk and egress headroom. Check the current UTC billing window, confirmed opening usage and shared ledger. Set `COINGECKO_PERIOD_START`, `COINGECKO_PERIOD_END`, `COINGECKO_PERIOD_OPENING_USED`, `COINGECKO_ACCESS_EXPIRES_AT`, `COINGECKO_EXPECTED_MONTHLY_LIMIT` and `COINGECKO_SERVICE_RESERVE` from the account and approved policy. Keep `RWABIT_RPM_CAP` at or below the approved rate. Use the retention defaults in .env.example.
+1. Complete both identity checks, validate the CA, and verify migration hashes, provider access expiry, directory freshness, disk and egress headroom. Check the shared ledger and [automatic budget controls](EGRESS.md#automatic-egress-control). Calendar-month credit windows and rolling egress require no monthly configuration. Set `COINGECKO_ACCESS_EXPIRES_AT`, `COINGECKO_EXPECTED_MONTHLY_LIMIT` and `COINGECKO_SERVICE_RESERVE` from the account and approved policy. Keep `RWABIT_RPM_CAP` at or below the approved rate. Use the retention defaults in .env.example.
 2. With separate authorization for Alpaca diagnostics and suitable private access, use the worker environment for `npm run tradfi:check`. The paper clock and calendar must agree. Require IEX access and verify the full roster without relaxing class checks. With TradFi off, skip this command.
 3. With new approval for a measured run, stop any maintenance worker and ensure the lease is free. Keep `INGEST_ENABLED=false` in the persistent environment. Run a transient unit with the separately approved time limit in seconds. Use the status command in section 8 before, during and immediately after. The explicit process override below applies only to this unit.
 

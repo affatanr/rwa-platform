@@ -1,3 +1,4 @@
+import { activateEgress } from "./egress";
 import type { Sql } from "postgres";
 
 // A complete foundation is safe to serve in setup mode. A partially migrated
@@ -14,8 +15,10 @@ export async function coverageSchema(db: Sql): Promise<"ready" | "pending"> {
     row.views === 3 &&
     row.activity === 1 &&
     row.verified
-  )
+  ) {
+    activateEgress(db);
     return "ready";
+  }
   if (
     row.foundation === 8 &&
     row.views === 0 &&

@@ -98,7 +98,7 @@ INGEST_ENABLED=false TRADFI_ENABLED=false npm run dev -- --hostname 127.0.0.1
 
 Open [localhost:3000](http://localhost:3000). This starts only the web app.
 
-**Optional live worker** — Requires authorized API access and database writes. Use the [environment template](.env.example) to set the CoinGecko key, UTC billing window, opening usage and access expiry in `.env`. Verify the [budget and provider settings](docs/DEPLOYMENT.md#7-validate-the-release-before-continuous-operation). On a 500,000-credit plan, the ceiling is 450,000, including a 30,000 service allocation. The other 50,000 stay in reserve.
+**Optional live worker** — Requires authorized API access and database writes. Use the [environment template](.env.example) to set the CoinGecko key and access expiry in `.env`. Calendar-month credits and rolling egress accounting update automatically. Verify the [budget and provider settings](docs/DEPLOYMENT.md#7-validate-the-release-before-continuous-operation). On a 500,000-credit plan, the ceiling is 450,000, including a 30,000 service allocation. The other 50,000 stay in reserve.
 
 ```bash
 npm run worker:status
@@ -118,7 +118,7 @@ npm run build && npm run test:e2e
 
 Integration tests use temporary PGlite databases. Playwright uses a fixture-only server. The optional historical replay needs a private export.
 
-[Architecture](docs/ARCHITECTURE.md) · [Market data](docs/MARKET-DATA.md) · [Database](docs/SUPABASE.md) · [Worker verification](docs/API-VERIFICATION.md) · [Operator commands](docs/LOCAL-TOOLING.md#operator-commands) · [Docker Compose](docs/DOCKER.md) · [Deployment](docs/DEPLOYMENT.md)
+[Architecture](docs/ARCHITECTURE.md) · [Market data](docs/MARKET-DATA.md) · [Database](docs/SUPABASE.md) · [Egress and scheduling](docs/EGRESS.md) · [Worker verification](docs/API-VERIFICATION.md) · [Operator commands](docs/LOCAL-TOOLING.md#operator-commands) · [Docker Compose](docs/DOCKER.md) · [Deployment](docs/DEPLOYMENT.md)
 
 ## Built During the Hackathon
 

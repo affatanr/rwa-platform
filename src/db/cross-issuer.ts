@@ -1,7 +1,15 @@
+import type { Row } from "postgres";
 import { isAddress } from "@solana/addresses";
 import { sql } from "./client";
-import { independentMarkets, pagination } from "./reads";
-import { cacheTTL } from "./egress";
+import {
+  independentMarkets,
+  pagination,
+  marketTrends,
+  changedRows,
+  DigestReadCache,
+  type DigestRow,
+} from "./reads";
+import { cacheTTL, guardWebRead } from "./egress";
 import { usable } from "../lib/domain";
 import { issuerMarket, selectComparisons } from "../lib/cross-issuer";
 import type { Sample } from "../lib/history";
@@ -11,6 +19,8 @@ import { preIPO, supportedIssuers } from "../worker/eligibility";
 import { tiers } from "../worker/schedule";
 import { issuerHistory } from "../lib/cross-history";
 
+const stockSnapshots = new DigestReadCache<Row>();
+
 // Read a stock once, even if it has many venues. Scope the scanner to fresh
 // multi-issuer candidates, while details keep stale markets and unpriced tokens.
 export async function issuerStocks(
@@ -18,7 +28,9 @@ export async function issuerStocks(
   includeSingle = false,
 ): Promise<IssuerStock[]> {
   const db = sql();
-  const rows = await db`with products as (
+  const rows = await stockSnapshots.read(
+    JSON.stringify([id ?? null, includeSingle]),
+    async (known) => db<DigestRow<Row>[]>`with products as (
     select a.id,t,count(*) over(partition by upper(t->>'mint')) owners,
     count(*) over(partition by t->>'id') mappings
     from rwabit.eligible_asset a cross join lateral jsonb_array_elements(a.tokens) t
@@ -40,13 +52,15 @@ export async function issuerStocks(
       and m.observed>=now()-greatest(300,2*(m.data->>'interval')::int)*interval '1 second'`
     }
     group by m.asset ${id !== undefined || includeSingle ? db`` : db`having count(distinct m.data->>'issuer')>1`}
-  )
+  ), source as (
   select a.id,a.name,a.symbol,a.data->>'image' image,a.data->'listing' listing,
     v.tokens, a.partial,case when a.schedule->>'assigned'='true' then a.tier end tier,
     coalesce((a.schedule->>'claimedDue')::timestamptz,a.due) due,m.legs
   from rwabit.eligible_asset a join verified v using(id)
   left join markets m on m.asset=a.id
-  where ${id !== undefined ? db`a.id=${id}` : db`m.legs is not null`}`;
+  where ${id !== undefined ? db`a.id=${id}` : db`m.legs is not null`}
+  ) ${changedRows(known)}`,
+  );
   const now = Date.now();
   return rows.flatMap((r) => {
     const listing = r.listing;
@@ -93,20 +107,13 @@ let snapshot:
       history: Map<string, Promise<Sample[]>>;
     }
   | undefined;
-export async function issuerPage(
-  params: URLSearchParams,
-  recordRead?: (data: unknown) => Promise<void>,
-) {
+export async function issuerPage(params: URLSearchParams) {
   if (!snapshot || snapshot.until <= Date.now()) {
-    const value = issuerStocks()
-      .then(async (stocks) => {
-        await recordRead?.(stocks);
-        return stocks;
-      })
-      .catch((error) => {
-        if (snapshot?.value === value) snapshot = undefined;
-        throw error;
-      });
+    guardWebRead(sql());
+    const value = issuerStocks().catch((error) => {
+      if (snapshot?.value === value) snapshot = undefined;
+      throw error;
+    });
     snapshot = { until: Date.now() + cacheTTL(), value, history: new Map() };
   }
   const { value, history } = snapshot;
@@ -130,31 +137,25 @@ export async function issuerPage(
     .flatMap((r) => [r.low.id, r.high.id])
     .filter((id) => !history.has(id));
   if (missing.length) {
-    const db = sql();
-    const batch =
-      db`select distinct on(market,floor(extract(epoch from at)/300)) market,at,price
-      from rwabit.sample where market=any(${db.array(missing)}::text[]) and at between now()-interval '1 hour' and now()
-      order by market,floor(extract(epoch from at)/300),at desc`.then(
-        async (rows) => {
-          await recordRead?.(rows);
-          const grouped = new Map<string, Sample[]>();
-          for (const r of rows) {
-            const list = grouped.get(r.market) ?? [];
-            list.push({
-              market: r.market,
-              price: r.price,
-              time: new Date(r.at).getTime(),
-            });
-            grouped.set(r.market, list);
-          }
-          return grouped;
-        },
-      );
-    for (const id of missing)
-      history.set(
-        id,
-        batch.then((group) => group.get(id) ?? []),
-      );
+    guardWebRead(sql());
+    const batch = marketTrends(missing).then((rows) => {
+      const grouped = new Map<string, Sample[]>();
+      for (const r of rows) {
+        const list = grouped.get(r.market) ?? [];
+        list.push(r);
+        grouped.set(r.market, list);
+      }
+      return grouped;
+    });
+    for (const id of new Set(missing)) {
+      const value = batch
+        .then((group) => group.get(id) ?? [])
+        .catch((error) => {
+          if (history.get(id) === value) history.delete(id);
+          throw error;
+        });
+      history.set(id, value);
+    }
   }
   await Promise.all(
     result.items.map(async (row) => {

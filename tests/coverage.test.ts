@@ -427,3 +427,19 @@ it("uses exact pool links to resolve an ambiguous venue and verifies the quote f
     mint,
   });
 });
+
+it("renews CoinGecko UTC month anchors across year and leap-day boundaries", () => {
+  vi.stubEnv("COINGECKO_PERIOD_START", "2026-12-01T00:00:00Z");
+  vi.stubEnv("COINGECKO_PERIOD_END", "2027-01-01T00:00:00Z");
+  expect(billingPeriod(Date.parse("2027-01-01T00:00Z"))).toMatchObject({
+    key: "2027-01-01T00:00:00.000Z",
+    automatic: true,
+  });
+  vi.stubEnv("COINGECKO_PERIOD_START", "");
+  vi.stubEnv("COINGECKO_PERIOD_END", "");
+  expect(billingPeriod(Date.parse("2028-02-29T23:59Z")).end).toBe(
+    Date.parse("2028-03-01T00:00Z"),
+  );
+  vi.stubEnv("COINGECKO_PERIOD_START", "bad");
+  expect(() => billingPeriod()).toThrow();
+});

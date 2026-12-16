@@ -1,9 +1,10 @@
+import { flushEgress } from "../src/db/egress";
 import { connect, identity } from "../src/db/client";
 import { coverageSchema } from "../src/db/readiness";
 import { scheduledMaintenance } from "../src/db/maintenance";
 export async function maintainWhileDisabled(signal: AbortSignal) {
   const url = process.env.WORKER_DATABASE_URL || process.env.DATABASE_URL;
-  const db = connect(url);
+  const db = connect(url, undefined, "worker");
   try {
     const target = await identity(url, db);
     if (target.unrelatedObjects) throw Error("Database target unverified");
@@ -22,6 +23,7 @@ export async function maintainWhileDisabled(signal: AbortSignal) {
       });
     }
   } finally {
+    await flushEgress(db);
     await db.end();
   }
 }

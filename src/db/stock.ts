@@ -1,9 +1,16 @@
+import type { Row } from "postgres";
 import { readStockBars } from "../worker/stock-history";
 import Decimal from "decimal.js";
 import { sql } from "./client";
 import { issuerStocks } from "./cross-issuer";
-import { pagination } from "./reads";
-import { cacheTTL, meter } from "./egress";
+import {
+  pagination,
+  ReadCache,
+  changedRows,
+  DigestReadCache,
+  type DigestRow,
+} from "./reads";
+import { cacheTTL, guardWebRead } from "./egress";
 import type { Point } from "../lib/model";
 import type { StockRow, StockPage } from "../lib/stock";
 import {
@@ -16,14 +23,19 @@ import {
   type ReferenceState,
 } from "../lib/tradfi";
 
+const referenceSnapshots = new DigestReadCache<Row>(1, 2 * 1024 * 1024);
 async function load() {
   const db = sql();
   const [stocks, rows] = await Promise.all([
     issuerStocks(undefined, true),
-    db`select id,data from rwabit.control c where id='stock-calendar' or (id like 'stock-ref:%'
-       and exists(select 1 from rwabit.market m where m.asset=substring(c.id from 11)))`,
+    referenceSnapshots.read(
+      "references",
+      async (known) => db<DigestRow<Row>[]>`with source as (
+      select id,data from rwabit.control c where id='stock-calendar' or (id like 'stock-ref:%'
+       and exists(select 1 from rwabit.market m where m.asset=substring(c.id from 11)))
+      ) ${changedRows(known)}`,
+    ),
   ]);
-  await meter([stocks, rows]);
   const refs = new Map<string, ReferenceState>();
   let calendar: Calendar | undefined;
   for (const row of rows)
@@ -35,11 +47,12 @@ let shared:
   | {
       until: number;
       value: ReturnType<typeof load>;
-      trends: Map<string, Point[]>;
+      trends: Map<string, Promise<Point[]>>;
     }
   | undefined;
 function source() {
   if (!shared || shared.until <= Date.now()) {
+    guardWebRead(sql());
     const value = load().catch((e) => {
       if (shared?.value === value) shared = undefined;
       throw e;
@@ -143,7 +156,6 @@ async function series(ids: Map<string, string>, range: string, now: number) {
   const db = sql();
   const rows =
     await db`select id,k,v from rwabit.control cross join lateral jsonb_each(data) entry(k,v) where id=any(${db.array([...keys.keys()])}::text[]) and k::bigint between ${start} and ${now}`;
-  await meter(rows);
   const observations = new Map<string, Observation>();
   for (const r of rows) observations.set(keys.get(r.id) + ":" + r.k, r.v);
   for (const id of ids.keys()) {
@@ -264,13 +276,29 @@ export async function stockPage(
     for (const row of result.items)
       if (!cache.trends.has(row.id) && instruments.has(row.id))
         missing.set(row.id, instruments.get(row.id)!);
-    for (const [key, points] of await series(missing, "1h", now))
-      cache.trends.set(key, points);
-    for (const row of result.items)
-      row.trend = cache.trends.get(row.id)?.map((point) => point.spread) ?? [];
+    if (missing.size) {
+      guardWebRead(sql());
+      const batch = series(missing, "1h", now);
+      for (const key of missing.keys()) {
+        const value = batch
+          .then((rows) => rows.get(key) ?? [])
+          .catch((error) => {
+            if (cache.trends.get(key) === value) cache.trends.delete(key);
+            throw error;
+          });
+        cache.trends.set(key, value);
+      }
+    }
+    await Promise.all(
+      result.items.map(async (row) => {
+        row.trend =
+          (await cache.trends.get(row.id))?.map((point) => point.spread) ?? [];
+      }),
+    );
   }
   return result;
 }
+const historyCache = new ReadCache(64, 4 * 1024 * 1024);
 export async function stockHistory(id: string, p: URLSearchParams) {
   const market = p.get("market");
   if (!displayApproved() || !market) return null;
@@ -282,15 +310,22 @@ export async function stockHistory(id: string, p: URLSearchParams) {
   if (!row || !instrument) return { points: [] };
   const stock = (await cache.value).stocks.find((s) => s.id === id);
   if (!stock || refs.get(id)?.key !== listingKey(stock)) return { points: [] };
-  const range = p.get("range") ?? "1h",
+  const range = ["30d", "7d", "24h"].includes(p.get("range") ?? "")
+      ? p.get("range")!
+      : "1h",
     now = Date.now();
   const [pairs, bars] = await Promise.all([
     range === "1h" && cache.trends.has(market)
-      ? cache.trends
-      : series(new Map([[market, instrument]]), range, now),
-    readStockBars(sql(), instrument, range, now),
+      ? new Map([[market, await cache.trends.get(market)!]])
+      : historyCache.get(
+          JSON.stringify(["pairs", market, instrument, range]),
+          60000,
+          () => series(new Map([[market, instrument]]), range, now),
+        ),
+    historyCache.get(JSON.stringify(["bars", instrument, range]), 60000, () =>
+      readStockBars(sql(), instrument, range, now),
+    ),
   ]);
-  await meter([...bars]);
   // IEX bars supply only the stock series. Keep a gap on the token and
   // spread series unless we stored an actual timestamp-checked USD pair.
   const points = (pairs.get(market) ?? []).map((point) => {

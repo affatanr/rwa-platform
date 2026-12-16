@@ -1,7 +1,8 @@
+import { backgroundDelay, flushEgress, workerDelay } from "../db/egress";
 import type { Sql } from "postgres";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Provider } from "./budget";
-import { recoveryAssets, recordMinute } from "./queue";
+import { claimDue, recoveryAssets, recordMinute } from "./queue";
 import { planWork, runScan, runDex, upkeep } from "./pipeline";
 import { stockConfigured, stockStep } from "./stock";
 import { stockHistoryStep } from "./stock-history";
@@ -36,26 +37,67 @@ export async function runSlots(
     }),
   );
 }
+// Serialize just the short claim statement. After an empty claim the other
+// three lanes share the idle interval. Provider fetches remain concurrent.
+export function claimGate(claim = claimDue) {
+  let gate = Promise.resolve(),
+    idleUntil = 0;
+  return (db: Sql, recovery: string[] = []) => {
+    const result = gate.then(async () => {
+      if (Date.now() < idleUntil) return;
+      const job = await claim(db, recovery);
+      if (!job) idleUntil = Date.now() + 4500;
+      return job;
+    });
+    gate = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
+}
 export async function liveWorker(
   db: Sql,
   p: Provider,
   signal: AbortSignal,
   report: (busy: number, scans: number) => Promise<void>,
 ) {
+  // Restore pacing debt before accepting work, including on rapid restarts.
+  await flushEgress(db);
   let state: Awaited<ReturnType<typeof planWork>> | undefined;
   const cohort = await recoveryAssets(db);
   const started = Date.now();
   let active = 0,
     measured = started,
     busyMs = 0,
+    pacedUntil = 0,
+    pacedMs = 0,
+    reportedPacing = 0,
     completed = 0,
     reported = 0;
   const busy = (change: number) => {
     const now = Date.now();
     if (active) busyMs += now - measured;
+    // Four lanes can wait on the same byte allowance. Count only elapsed
+    // wall time with no job already in progress, once across all lanes.
+    else pacedMs += Math.max(0, Math.min(now, pacedUntil) - measured);
     measured = now;
     active += change;
   };
+  const checkpoint = async () => {
+    busy(0);
+    const mark = busyMs,
+      paced = pacedMs;
+    if (mark === reported && paced === reportedPacing) return;
+    await recordMinute(db, {
+      busyMs: mark - reported,
+      egressWaitMs: paced - reportedPacing,
+    });
+    reported = mark;
+    reportedPacing = paced;
+  };
+  const claim = claimGate();
+  let discoveryAt = 0;
   const recurring = async () => {
     if (!state?.plan.regular) return 1000;
     const ran = await p.scoped(() =>
@@ -67,6 +109,7 @@ export async function liveWorker(
         true,
         Date.now() - started < 300000 ? cohort : [],
         busy,
+        claim,
       ),
     );
     if (ran) completed++;
@@ -80,7 +123,7 @@ export async function liveWorker(
         state = undefined;
         throw e;
       }
-      return 20000;
+      return 45000;
     },
     catalog: async () => {
       if (!state) return 1000;
@@ -93,24 +136,20 @@ export async function liveWorker(
     markets4: recurring,
     dex: async () => {
       if (!state?.plan.regular || state.health.pauseHistory) return 5000;
-      const advanced = await p.scoped(() => runDex(db, p));
-      return advanced ? 10000 : 30000;
+      const discovery = Date.now() >= discoveryAt;
+      if (discovery) discoveryAt = Date.now() + backgroundDelay();
+      const advanced = await p.scoped(() => runDex(db, p, discovery));
+      return advanced ? 20000 : 45000;
     },
     heartbeat: async () => {
-      busy(0);
-      if (busyMs > reported) {
-        const mark = busyMs;
-        await recordMinute(db, { busyMs: mark - reported });
-        reported = mark;
-      }
+      await checkpoint();
       await report(busyMs, completed);
       return 10000;
     },
   };
   if (stockConfigured()) {
     jobs.references = async () => {
-      await stockStep(db, p);
-      return 30000;
+      return (await stockStep(db, p)) ?? 30000;
     };
     jobs.history = async () => {
       if ((state?.health ?? (await storageHealth(db))).pauseHistory)
@@ -118,12 +157,23 @@ export async function liveWorker(
       return Math.max(
         await stockHistoryStep(db, p, signal),
         stockWindow.historyDelay,
+        backgroundDelay(),
       );
     };
   }
+  for (const [name, run] of Object.entries(jobs)) {
+    if (name === "heartbeat") continue;
+    jobs[name] = async () => {
+      const wait = workerDelay(db);
+      if (wait && name.startsWith("markets")) {
+        busy(0);
+        pacedUntil = Math.max(pacedUntil, Date.now() + wait);
+      }
+      return wait || run();
+    };
+  }
   await runSlots(signal, jobs, () => p.blocked);
-  busy(0);
-  if (busyMs > reported) await recordMinute(db, { busyMs: busyMs - reported });
+  await checkpoint();
   await report(busyMs, completed);
   if (p.blocked) throw Error("Provider unavailable");
 }

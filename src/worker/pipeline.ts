@@ -1,5 +1,5 @@
 import { refreshDexTrades, tickerPoolHints } from "./dex-market";
-import { cached } from "./control-cache";
+import { dexRegistry, refreshIfDue } from "./control-cache";
 import { localHistoryMarket } from "../db/market-history";
 import { batchCoverage, sharedCex } from "./cex-batch";
 import { assetProofs, dexMaintenance } from "./dex";
@@ -11,7 +11,7 @@ import { issuerFacility } from "../lib/venues";
 import { idFor } from "../lib/domain";
 import { z } from "zod";
 import { applyUnits, reviewedUnits } from "./units";
-import { billingPeriod, recurringDeadline } from "./schedule";
+import { billingPeriod, recurringDeadline, evidenceCadence } from "./schedule";
 import { Provider } from "./budget";
 import {
   assetsOf,
@@ -38,7 +38,7 @@ import type { Asset, Token, Leg } from "../lib/model";
 const tag = (v: unknown) => JSON.stringify(v);
 const day = 86400000;
 async function catalog(db: Sql, p: Provider) {
-  await cached(db, "catalog-listed-v2", day, async () => {
+  await refreshIfDue(db, "catalog-listed-v2", day, async () => {
     const index = assetsOf(await p.get("/rwas/list"));
     if (!index.length) throw Error("Empty verified catalog");
     const catalog = new Map(index.map((asset) => [asset.id, asset]));
@@ -84,7 +84,7 @@ async function catalog(db: Sql, p: Provider) {
 }
 type IssuerInventory = Record<string, Record<string, string>>;
 async function issuerDirectory(db: Sql, p: Provider) {
-  await cached(db, "issuer-directory-v1", day, async () => {
+  await refreshIfDue(db, "issuer-directory-v1", day, async () => {
     const list = z
       .array(z.object({ id: z.string(), name: z.string() }))
       .min(1)
@@ -202,7 +202,7 @@ async function registry(
   tokens: Token[],
 ) {
   const result: Registry = Object.create(null);
-  const dex = await cached(db, "solana-dexes-v2", day * 7, async () => {
+  const dex = await dexRegistry(db, day * 7, async () => {
     const map: Record<string, string> = Object.create(null);
     for (let page = 1; page <= 10; page++) {
       const r = dexSchema.parse(
@@ -232,9 +232,19 @@ async function registry(
     }
     if (tokens.some((token) => token.id === t.coin_id)) ids.add(id);
   }
+  let known = recentVenues.get(p);
+  if (!known) recentVenues.set(p, (known = new Map()));
+  for (const id of ids) {
+    const hit = known.get(id);
+    if (!hit || hit.until <= Date.now()) continue;
+    const proof = await hit.proof.catch(() => null);
+    if (!proof) continue;
+    if (proof.kind) result[id] = { kind: proof.kind, host: proof.host };
+    ids.delete(id);
+  }
   const keys = [...ids].map((id) => "venue:" + id);
   const saved = keys.length
-    ? await db`select id,data from rwabit.control where id=any(${db.array(keys)}::text[]) and at>now()-interval '1 day'`
+    ? await db`select id,data,at from rwabit.control where id=any(${db.array(keys)}::text[]) and at>now()-interval '1 day'`
     : [];
   const deferred: number[] = [];
   for (const row of saved) {
@@ -248,6 +258,13 @@ async function registry(
     }
     ids.delete(id);
     if (row.data?.kind === "CEX") result[id] = row.data;
+    if (row.data?.kind === "CEX" || row.data?.kind === null) {
+      if (known.size >= 128) known.delete(known.keys().next().value!);
+      known.set(id, {
+        until: Math.min(Date.now() + 300000, new Date(row.at).getTime() + day),
+        proof: Promise.resolve(row.data),
+      });
+    }
   }
   const previouslyDeferred = deferred.length;
   const unknown = [...ids].sort();
@@ -285,10 +302,15 @@ async function registry(
   };
 }
 async function reconcile(db: Sql, p: Provider) {
-  await cached(db, "quota-sync:" + billingPeriod().key, 1800000, async () => {
-    await p.get("/key");
-    return true;
-  });
+  await refreshIfDue(
+    db,
+    "quota-sync:" + billingPeriod().key,
+    1800000,
+    async () => {
+      await p.get("/key");
+      return true;
+    },
+  );
 }
 export async function dexStep(db: Sql, p: Provider) {
   const health = await storageHealth(db);
@@ -330,11 +352,11 @@ export async function upkeep(db: Sql, p: Provider, normal: boolean) {
   await refreshDirectory(db);
   await maintainCatalog(db, p, true);
 }
-export async function runDex(db: Sql, p: Provider) {
+export async function runDex(db: Sql, p: Provider, discovery = true) {
   const backgroundStarted = Date.now(),
     attempts = p.jobAttempts;
   try {
-    const result = await dexMaintenance(db, p);
+    const result = await dexMaintenance(db, p, discovery);
     if (result) {
       const requests = p.jobAttempts - attempts;
       const endpoint = {
@@ -381,10 +403,11 @@ export async function runScan(
   allowBackfill: boolean,
   recovery: string[] = [],
   busy?: (change: number) => void,
+  claim = claimDue,
 ) {
   const cycleStart = Date.now(),
     cycleAttempts = p.jobAttempts;
-  const row = await claimDue(db, recovery);
+  const row = await claim(db, recovery);
   if (!row) return false;
   busy?.(1);
   const initial = !(
@@ -461,18 +484,19 @@ async function scanAsset(
   const mapAge = row.mapped
     ? Date.now() - new Date(row.mapped).getTime()
     : Infinity;
-  const [issuer] =
-    row.verified && tokens.length && mapAge > day && mapAge < 7 * day
-      ? await db`select data from rwabit.control where id='issuer-directory-v1' and at>now()-interval '7 days'`
-      : [];
+  // Validate every issuer → coin → mint binding inside PostgreSQL. A
+  // missing directory, missing entry or a single mismatch forces a remap.
   const bulkConfirmed =
-    issuer &&
-    tokens.every(
-      (t) =>
-        Object.hasOwn(issuer.data, t.issuer) &&
-        Object.hasOwn(issuer.data[t.issuer], t.id) &&
-        issuer.data[t.issuer][t.id] === t.mint,
-    );
+    row.verified &&
+    tokens.length &&
+    mapAge > day &&
+    mapAge < 7 * day &&
+    (
+      await db`select 1 from rwabit.control c
+      where id='issuer-directory-v1' and at>now()-interval '7 days'
+      and not exists (select from jsonb_array_elements(${tag(tokens)}::text::jsonb) t
+        where t->>'mint' is null or c.data->(t->>'issuer')->(t->>'id') is distinct from t->'mint')`
+    ).length > 0;
   if (
     (!row.verified && tokens.length > 0) ||
     (mapAge > day && !bulkConfirmed)
@@ -496,6 +520,7 @@ async function scanAsset(
     return { partial: false };
   }
   const interval = row.schedule?.assigned ? intervals[row.tier] : 120;
+  const sourceCadence = evidenceCadence(row.tier, interval);
   const key = "venue-stage:" + a.id;
   const fingerprint = idFor(
     ...tokens.map((t) => [t.id, t.mint, t.issuer, t.symbol].join("|")).sort(),
@@ -567,10 +592,23 @@ async function scanAsset(
       if (stage.times[i]) sourceTimes.set(raw, stage.times[i]);
     });
   if (!allMarkets && stage?.shared && proofs.length && dexCurrent) {
-    for (const [i, raw] of (previousDex?.rows ?? []).entries()) {
-      rows.push(raw);
-      sourceTimes.set(raw, previousDex.times?.[i] ?? previousDex.observed);
-    }
+    // Fetch the staged DEX body only when this scan actually reuses it.
+    const [saved] =
+      await db`select schedule->'dexTicker' as packet from rwabit.asset where id=${row.id}`;
+    const packet = saved?.packet;
+    if (
+      !packet ||
+      packet.fingerprint !== fingerprint ||
+      packet.revision !== aliases.revision ||
+      packet.observed !== previousDex.observed ||
+      packet.reuseUntil <= Date.now()
+    )
+      partial = true;
+    else
+      for (const [i, raw] of (packet.rows ?? []).entries()) {
+        rows.push(raw);
+        sourceTimes.set(raw, packet.times?.[i] ?? packet.observed);
+      }
   }
   let fallbackRequests = 0;
   // A verified pool supplies identity evidence. Only ticker responses supply last trades.
@@ -682,7 +720,7 @@ async function scanAsset(
     tokens,
     reg.result,
     observed,
-    interval,
+    sourceCadence,
     diagnostics,
     proofs,
     aliases,
@@ -698,7 +736,7 @@ async function scanAsset(
         tokens,
         proofs,
         legs,
-        interval,
+        sourceCadence,
       );
       legs = result.legs;
       diagnostics.dexTradeRequests = result.requests;
@@ -709,8 +747,11 @@ async function scanAsset(
   // Existing venue-level market IDs keep their original binding for old
   // watchlists. New, distinct verified pools must never share these IDs.
   if (legs.some((l) => l.pool)) {
+    const candidates = legs
+      .filter((l) => l.pool)
+      .map((l) => idFor(l.asset, l.coin, l.mint, l.venue, "v2", l.quoteId!));
     const legacy =
-      await db`select id,data->>'pool' pool from rwabit.market where asset=${a.id} and data->>'kind'='DEX'`;
+      await db`select id,data->>'pool' pool from rwabit.market where asset=${a.id} and data->>'kind'='DEX' and id=any(${db.array(candidates)}::text[])`;
     for (const l of legs)
       if (l.pool) {
         const old = idFor(l.asset, l.coin, l.mint, l.venue, "v2", l.quoteId!);
@@ -954,9 +995,9 @@ async function scanAsset(
       ? comparable.length > 0
       : true)
   )
-    await cached(db, "chart-review:" + a.id, 21600000, async () => {
+    await refreshIfDue(db, "chart-review:" + a.id, 21600000, async () => {
       if (await localHistoryMarket(db, a.id)) return "local";
-      await cached(db, "chart:" + a.id, 21600000, async () => {
+      await refreshIfDue(db, "chart:" + a.id, 21600000, async () => {
         const r = z
           .object({
             tokenized_prices: z.array(

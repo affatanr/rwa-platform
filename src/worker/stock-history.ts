@@ -63,6 +63,7 @@ const calendarSchema = z
   .array(z.object({ date: z.iso.date(), open: z.string(), close: z.string() }))
   .max(40);
 const running = new WeakSet<Sql>();
+const calendars = new WeakMap<Sql, Calendar>();
 
 export function stockBarWindow(range: string, now: number) {
   const hourly = range === "7d" || range === "30d";
@@ -353,9 +354,16 @@ export async function stockHistoryStep(
     });
     if (reservation.wait) return reservation.wait;
     try {
-      const [storedCalendar] =
-        await db`select data from rwabit.control where id='stock-history-calendar'`;
-      let calendar = storedCalendar?.data as Calendar | undefined;
+      let calendar = calendars.get(db);
+      if (
+        !calendar ||
+        now - calendar.checked > 6 * hour ||
+        calendar.checked > now + 30000
+      ) {
+        const [storedCalendar] =
+          await db`select data from rwabit.control where id='stock-history-calendar'`;
+        calendar = storedCalendar?.data as Calendar | undefined;
+      }
       if (
         !calendar ||
         now - calendar.checked > 6 * hour ||
@@ -385,27 +393,31 @@ export async function stockHistoryStep(
  on conflict(id) do update set data=excluded.data,at=now()`;
         });
       }
-      const [savedJobs, candidates] = await Promise.all([
-        db`select id,data from rwabit.control where id=any(${db.array(Array.from({ length: 4 }, (_, n) => "stock-history-job:" + n))}::text[])`,
-        db`select a.symbol,c.data->>'instrument' instrument,p.data history,
- exists(select 1 from rwabit.market m where m.asset=a.id) markets
- from rwabit.eligible_asset a join rwabit.control c on c.id='stock-ref:'||a.id
- left join rwabit.control p on p.id='stock-history-progress:'||(c.data->>'instrument')
- where c.data->>'instrument'<>''
- and (c.data->>'key')::jsonb=jsonb_build_array(a.id,a.symbol,a.data->'listing'->>'security',a.data->'listing'->>'exchange')
- and (a.data->'listing'->>'expires')::timestamptz>now()
- order by markets desc,a.id limit 5000`,
-      ]);
+      calendars.set(db, calendar);
+      const jobIds = Array.from(
+        { length: 4 },
+        (_, n) => "stock-history-job:" + n,
+      );
+      // Validate every saved member in PostgreSQL. Returning a second full
+      // roster just to construct an instrument/symbol lookup dominated reads
+      // during fast pagination, even when all other instruments were caught up.
+      const savedJobs = await db`with mappings as materialized (
+ select a.symbol,c.data->>'instrument' instrument from rwabit.eligible_asset a
+ join rwabit.control c on c.id='stock-ref:'||a.id
+ where (c.data->>'key')::jsonb=jsonb_build_array(a.id,a.symbol,a.data->'listing'->>'security',a.data->'listing'->>'exchange')
+ and (a.data->'listing'->>'expires')::timestamptz>now())
+ select id,data,not exists(
+ select 1 from jsonb_array_elements(j.data->'members') member
+ where not exists(select 1 from mappings m
+ where m.instrument=member->>'instrument' and m.symbol=member->>'symbol')) valid
+ from rwabit.control j where id=any(${db.array(jobIds)}::text[])`;
       const jobs = new Map<string, Job>();
       const busy = new Set<string>();
-      const current = new Map(
-        candidates.map((c) => [c.instrument as string, c.symbol as string]),
-      );
       for (const row of savedJobs) {
         const job = jobSchema.parse(row.data);
         // A mapping or listing change invalidates a provider pagination token.
         // Rebuild from durable per-instrument cursors without advancing them.
-        if (job.members.some((m) => current.get(m.instrument) !== m.symbol)) {
+        if (!row.valid) {
           await db.begin(async (tx) => {
             await leader.verifyLease(tx);
             await tx`delete from rwabit.control where id=${row.id}`;
@@ -415,6 +427,34 @@ export async function stockHistoryStep(
         jobs.set(row.id, job);
         for (const m of job.members) busy.add(job.range + ":" + m.instrument);
       }
+      // Only transfer instruments with work outside the persisted cursors.
+      // Keep the JS interval/session checks below as a second guard. New
+      // instruments still get their initial empty-session checkpoint.
+      const candidates =
+        jobs.size === 4
+          ? []
+          : await db`with occupied as materialized (
+ select distinct j.data->>'range' kind,member->>'instrument' instrument
+ from rwabit.control j cross join lateral jsonb_array_elements(j.data->'members') member
+ where j.id=any(${db.array(jobIds)}::text[]))
+ select a.symbol,c.data->>'instrument' instrument,
+ jsonb_strip_nulls(jsonb_build_object('f',p.data->'f','h',p.data->'h')) history,
+ exists(select 1 from rwabit.market m where m.asset=a.id) markets
+ from rwabit.eligible_asset a join rwabit.control c on c.id='stock-ref:'||a.id
+ left join rwabit.control p on p.id='stock-history-progress:'||(c.data->>'instrument')
+ where c.data->>'instrument'<>''
+ and (c.data->>'key')::jsonb=jsonb_build_array(a.id,a.symbol,a.data->'listing'->>'security',a.data->'listing'->>'exchange')
+ and (a.data->'listing'->>'expires')::timestamptz>now()
+ and exists(select 1 from (values ('f',${5 * minute}::bigint,${day}::bigint),('h',${hour}::bigint,${30 * day}::bigint)) r(kind,width,retention)
+ cross join lateral (select floor(${now}::numeric/r.width)*r.width ending) bounds
+ where not exists(select 1 from occupied o where o.kind=r.kind
+ and o.instrument=c.data->>'instrument')
+ and (p.data->>r.kind is null or (
+ greatest(bounds.ending-r.retention,(p.data->>r.kind)::numeric)<bounds.ending
+ and exists(select 1 from jsonb_array_elements(${JSON.stringify(calendar.sessions)}::text::jsonb) s
+ where (s->>'open')::numeric<bounds.ending
+ and (s->>'close')::numeric>greatest(bounds.ending-r.retention,(p.data->>r.kind)::numeric)))))
+ order by markets desc,a.id limit 5000`;
       const groups = new Map<string, Job>();
       const skips: Record<string, Progress> = {};
       const unique = new Set<string>();
@@ -516,9 +556,7 @@ export async function stockHistoryStep(
         ? 250
         : retry.length
           ? Math.max(250, Math.min(300000, Math.min(...retry) - Date.now()))
-          : candidates.length
-            ? Math.max(1000, 5 * minute - (Date.now() % (5 * minute)) + 5000)
-            : 30000;
+          : Math.max(1000, 5 * minute - (Date.now() % (5 * minute)) + 5000);
       await db.begin(async (tx) => {
         await leader.verifyLease(tx);
         await tx`update rwabit.control set data=${JSON.stringify({ next: Date.now() + delay, failures: 0 })}::text::jsonb,at=now() where id='stock-history'`;

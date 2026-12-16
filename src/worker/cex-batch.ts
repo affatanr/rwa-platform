@@ -51,6 +51,12 @@ function marketJob(
     baseline: Math.max(1, Number(row.schedule.fullPages) || 1),
   };
 }
+// Keep the planner's observations local. The DB still decides who is due
+// and sends new coverage whenever a key, fingerprint or page count changes.
+const plans = new WeakMap<
+  Sql,
+  Map<string, { digest: string; schedule: Row }>
+>();
 const inFlight = new WeakMap<Sql, Map<string, Promise<void>>>();
 export async function sharedCex(
   db: Sql,
@@ -64,7 +70,9 @@ export async function sharedCex(
   inFlight.set(db, pending);
   async function readPacket() {
     const [saved] =
-      await db`select data from rwabit.control where id=${key} and at>now()-interval '90 seconds'`;
+      await db`select data from rwabit.control where id=${key} and at>now()-interval '90 seconds'
+        and data->>'fingerprint'=${fingerprint}
+        and (data->>'observed')::timestamptz>${new Date(row.scanned ?? 0).toISOString()}::timestamptz`;
     if (
       saved?.data.fingerprint === fingerprint &&
       Date.parse(saved.data.observed) > new Date(row.scanned ?? 0).getTime()
@@ -84,7 +92,15 @@ export async function sharedCex(
   const anchor = marketJob(row, fingerprint);
   if (!anchor || Date.now() - Number(row.schedule.fullAt) >= 30 * 60000)
     return null;
-  const others = await db`select a.id,a.schedule from rwabit.eligible_asset a
+  let cache = plans.get(db);
+  if (!cache) plans.set(db, (cache = new Map()));
+  const offered = new Map(cache);
+  const known = Object.fromEntries(
+    [...offered].map(([id, entry]) => [id, entry.digest]),
+  );
+  const others =
+    await db`with candidates as (select a.id,a.due,a.tier,jsonb_build_object('fingerprint',schedule->'fingerprint',
+      'fullPages',schedule->'fullPages','batchCoverage',schedule->'batchCoverage') schedule from rwabit.eligible_asset a
     where id<>${row.id} and not coalesce(schedule?'claimedDue',false) and due<=now()+least(45,greatest(5,coalesce((schedule->>'interval')::int,60)/10))*interval '1 second'
     and mapped>now()-interval '7 days' and (schedule->>'fullAt')::bigint>${Date.now() - 30 * 60000}
     and schedule->'batchCoverage' is not null
@@ -93,7 +109,21 @@ export async function sharedCex(
       or (schedule->'dexTicker'->>'reuseUntil')::bigint>extract(epoch from greatest(now(),a.due))*1000)
     and not exists(select 1 from rwabit.control
        where id=concat('cex-batch:',a.id) and at>now()-interval '90 seconds')
-    order by due,tier,id limit 31`;
+    order by due,tier,id limit 31), hashed as materialized (
+      select *,encode(sha256(convert_to(schedule::text,'UTF8')),'hex') digest from candidates
+    ) select id,case when (${JSON.stringify(known)}::text::jsonb->>id) is distinct from digest
+      then jsonb_build_object('digest',digest,'schedule',schedule) end changed from hashed order by due,tier,id`;
+  for (const candidate of others) {
+    const entry = candidate.changed ?? offered.get(candidate.id);
+    candidate.schedule = entry.schedule;
+    if (
+      candidate.changed &&
+      Buffer.byteLength(JSON.stringify(entry)) <= 16384
+    ) {
+      cache.set(candidate.id, entry);
+      if (cache.size > 96) cache.delete(cache.keys().next().value!);
+    }
+  }
   // Another anchor can include us while our SELECT is outstanding. Only
   // callers sharing actual work wait. Unrelated scans remain concurrent.
   if (pending.has(row.id)) {

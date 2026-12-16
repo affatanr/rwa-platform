@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAddress } from "@solana/addresses";
 import {
   summary,
+  ReadCache,
   independentMarkets,
   pagination,
   venues,
@@ -23,12 +24,12 @@ import {
   issuerPage,
 } from "@/db/cross-issuer";
 import { coverageSchema } from "@/db/readiness";
-import { cacheTTL, meter } from "@/db/egress";
+import { cacheTTL, guardWebRead, ReadBudgetExceeded } from "@/db/egress";
 import { sql } from "@/db/client";
 import { balances } from "@/lib/portfolio";
 import type { Token, Leg } from "@/lib/model";
 export const dynamic = "force-dynamic";
-const cache = new Map<string, { until: number; value: Promise<unknown> }>();
+const cache = new ReadCache(400, 8 * 1024 * 1024);
 const hits = new Map<string, { until: number; hits: number }>();
 let readiness:
   { until: number; value: ReturnType<typeof coverageSchema> } | undefined;
@@ -112,7 +113,6 @@ async function lookup(path: string[], p: URLSearchParams) {
   if (kind === "tradfi" && id && part === "history") return stockHistory(id, p);
   if (kind === "overview" && !id) return summary();
   if (kind === "health" && !id) {
-    await sql()`select 1`;
     return { status: "available" };
   }
   if (kind === "quotes" && !id)
@@ -183,8 +183,69 @@ export async function GET(
   { params }: { params: Promise<{ path: string[] }> },
 ) {
   const { path } = await params;
-  const p = req.nextUrl.searchParams,
-    privateRead = path[0] === "portfolio",
+  // Unknown query parameters must not turn polling into a new DB read.
+  const [kind, id, part] = path;
+  const scanner = [
+    "mode",
+    "page",
+    "pageSize",
+    "priority",
+    "quote",
+    "hideLow",
+    "status",
+    "asset",
+    "ids",
+    "q",
+    "exclude",
+    "groups",
+    "issuer",
+    "minSpread",
+    "minVolume",
+    "minDepth",
+    "minDuration",
+    "age",
+    "sort",
+    "dir",
+    "history",
+    "direction",
+  ];
+  const allowed = new Set(
+    kind === "portfolio"
+      ? ["address"]
+      : kind === "watchlist"
+        ? ["ids", "kind"]
+        : kind === "tradfi"
+          ? part === "history"
+            ? ["market", "range"]
+            : ["sort", "dir"]
+          : kind === "cross-issuer"
+            ? part === "history"
+              ? ["quote", "range"]
+              : []
+            : kind === "opportunities"
+              ? !id
+                ? scanner
+                : part === "history"
+                  ? ["range"]
+                  : []
+              : kind === "assets" && !id
+                ? [
+                    "q",
+                    "ids",
+                    "priority",
+                    "issuer",
+                    "sort",
+                    "dir",
+                    "page",
+                    "pageSize",
+                  ]
+                : [],
+  );
+  const p = new URLSearchParams();
+  for (const [key, value] of req.nextUrl.searchParams)
+    if (allowed.has(key) && !p.has(key)) p.set(key, value);
+  p.sort();
+  const privateRead = path[0] === "portfolio",
     ip =
       process.env.TRUST_PROXY === "true"
         ? req.headers.get("x-real-ip")?.slice(0, 64) || "local"
@@ -202,7 +263,6 @@ export async function GET(
     req.nextUrl.pathname +
     "?" +
     (privateRead ? p.get("address") : p.toString());
-  let entry = cache.get(key);
   try {
     const stocks =
       (path.length === 1 &&
@@ -239,40 +299,31 @@ export async function GET(
         },
       });
 
-    // The scanner shares one metered market read across every filter. Avoid a
-    // second result cache that could preserve an expired trade or count it twice.
+    // Reevaluate comparison freshness on every scanner request while sharing
+    // the underlying observation snapshot across all filters.
     if (
       path.length === 1 &&
       path[0] === "opportunities" &&
       p.get("mode") === "issuer"
     )
-      return NextResponse.json(await issuerPage(p, meter), {
+      return NextResponse.json(await issuerPage(p), {
         headers: { "X-RWAbit-Coverage": "ready", "Cache-Control": "no-store" },
       });
     const detail = path.length === 2 && path[0] === "cross-issuer";
-    const hit = entry && entry.until >= Date.now();
-    if (!entry || !hit) {
-      if (cache.size >= 400) cache.delete(cache.keys().next().value!);
-      entry = {
-        until:
-          Date.now() +
-          (privateRead
-            ? 20000
-            : ["venues", "quotes"].includes(path[0])
-              ? Math.max(120000, cacheTTL())
-              : cacheTTL()),
-        value: lookup(path, p).then(async (r) => {
-          if (path[0] !== "tradfi") await meter(r);
-          return r;
-        }),
-      };
-      cache.set(key, entry);
-    }
-    const stored = await entry.value;
+    const stored = await cache.get(
+      key,
+      privateRead
+        ? 20000
+        : ["venues", "quotes"].includes(path[0])
+          ? Math.max(120000, cacheTTL())
+          : Math.min(12000, cacheTTL()),
+      () => {
+        if (path[0] !== "health") guardWebRead(sql());
+        return lookup(path, p);
+      },
+    );
     const result =
-      hit && detail && stored
-        ? currentIssuerDetail(stored as IssuerDetail)
-        : stored;
+      detail && stored ? currentIssuerDetail(stored as IssuerDetail) : stored;
     return NextResponse.json(result ?? { error: "Unavailable or expired" }, {
       status: result == null ? 404 : 200,
       headers: {
@@ -283,11 +334,18 @@ export async function GET(
           path[0] === "watchlist" ||
           path[0] === "tradfi"
             ? "private, no-store"
-            : "public, max-age=10, s-maxage=15",
+            : "public, max-age=5, s-maxage=5",
       },
     });
-  } catch {
-    cache.delete(key);
+  } catch (error) {
+    if (error instanceof ReadBudgetExceeded)
+      return NextResponse.json(
+        { error: "Please retry shortly" },
+        {
+          status: 429,
+          headers: { "Retry-After": "60", "Cache-Control": "no-store" },
+        },
+      );
     return NextResponse.json(
       {
         error: privateRead

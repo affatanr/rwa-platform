@@ -68,15 +68,30 @@ function database() {
       query.includes("id='stock-history-calendar'")
     )
       return [{ data: control.get("stock-history-calendar") }];
-    if (query.startsWith("select a.symbol"))
+    if (
+      query.includes("select a.symbol,c.data") &&
+      !query.includes("select id,data")
+    )
       return candidates.map((c) => ({
         ...c,
         history: control.get("stock-history-progress:" + c.instrument),
       }));
-    if (query.startsWith("select id,data"))
+    if (query.includes("select id,data"))
       return [...control]
         .filter(([id]) => id.startsWith("stock-history-job:"))
-        .map(([id, data]) => ({ id, data }));
+        .map(([id, data]) => ({
+          id,
+          data,
+          valid: (
+            data as { members: { instrument: string; symbol: string }[] }
+          ).members.every((member) =>
+            candidates.some(
+              (c) =>
+                c.instrument === member.instrument &&
+                c.symbol === member.symbol,
+            ),
+          ),
+        }));
     if (query.startsWith("select data"))
       return [...control]
         .filter(([id]) => (values[0] as string[]).includes(id))
@@ -320,7 +335,11 @@ it("resumes a large live batch past page 64, amortizes planning and drains on ab
     failures: 0,
   });
   expect(
-    statements.filter((s) => s.query.startsWith("select a.symbol")),
+    statements.filter(
+      (s) =>
+        s.query.includes("select a.symbol,c.data") &&
+        !s.query.includes("select id,data"),
+    ),
   ).toHaveLength(1);
   vi.advanceTimersByTime(251);
   await stockHistoryStep(db, leader, controller.signal);
@@ -354,7 +373,7 @@ it("rejects a pagination cycle across steps without advancing the cursor", async
 });
 
 it("waits for occupied retry slots instead of replanning pending groups every 250ms", async () => {
-  const { db, candidates, control, leader } = database();
+  const { db, candidates, control, leader, statements } = database();
   for (let i = 0; i < 4; i++) {
     const member = { instrument: "retry-" + i, symbol: "R" + i, markets: true };
     candidates.push(member);
@@ -371,6 +390,7 @@ it("waits for occupied retry slots instead of replanning pending groups every 25
   expect(await stockHistoryStep(db, leader)).toBe(120000);
   expect(alpacaRead).not.toHaveBeenCalled();
   expect(control.get("stock-history")).toMatchObject({ next: now + 120000 });
+  expect(statements.some((s) => s.query.includes("with occupied"))).toBe(false);
 });
 
 it("uses available history starts without counting local throttling as failure and reserves current capacity", async () => {
